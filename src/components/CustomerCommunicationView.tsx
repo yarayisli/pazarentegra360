@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   MessageSquareQuote,
   Sparkles,
@@ -18,8 +18,10 @@ import { CustomerQuestion, ProductReviewItem } from "../types";
 interface CustomerCommunicationViewProps {
   questions: CustomerQuestion[];
   reviews: ProductReviewItem[];
-  onAnswerQuestion: (questionId: string, answerText: string) => void;
+  onAnswerQuestion: (questionId: string, answerText: string) => void | Promise<void>;
   onUpdateReview: (review: ProductReviewItem) => void;
+  /** Live mode: draft from the server (Gemini with real product data, or rules without a key). */
+  onRequestDraft?: (questionId: string) => Promise<{ answer: string; source: "gemini" | "rules" }>;
 }
 
 export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps> = ({
@@ -27,7 +29,11 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
   reviews: initialReviews,
   onAnswerQuestion,
   onUpdateReview,
+  onRequestDraft,
 }) => {
+  const live = onRequestDraft !== undefined;
+  const [draftSource, setDraftSource] = useState<"gemini" | "rules" | null>(null);
+  const [isSending, setIsSending] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<"QUESTIONS" | "REVIEWS">("QUESTIONS");
 
   // Questions State
@@ -35,6 +41,14 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
     questions.find((q) => q.status === "WAITING") || questions[0] || null,
   );
   const [answerDraft, setAnswerDraft] = useState("");
+  // Keep the selection in step with refreshed questions (live mode reloads them after each answer).
+  useEffect(() => {
+    setSelectedQuestion((current) =>
+      current
+        ? (questions.find((q) => q.id === current.id) ?? current)
+        : questions.find((q) => q.status === "WAITING") || questions[0] || null,
+    );
+  }, [questions]);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [filterStatus, setFilterStatus] = useState<"ALL" | "WAITING" | "ANSWERED">("ALL");
 
@@ -65,6 +79,18 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
     if (!selectedQuestion) return;
 
     setIsGeneratingAi(true);
+    if (onRequestDraft) {
+      try {
+        const draft = await onRequestDraft(selectedQuestion.id);
+        setAnswerDraft(draft.answer);
+        setDraftSource(draft.source);
+      } catch {
+        alert("Taslak hazırlanamadı. Lütfen tekrar deneyin.");
+      } finally {
+        setIsGeneratingAi(false);
+      }
+      return;
+    }
     try {
       const url = new URL("/api/ai/suggest-reply", window.location.href).toString();
       const res = await fetch(url, {
@@ -88,19 +114,28 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
       }
       throw new Error("API unavailable");
     } catch {
+      // No AI available: a neutral template that promises nothing the seller hasn't confirmed.
       setAnswerDraft(
-        `Merhaba ${selectedQuestion.customerName},\n\n"${selectedQuestion.productName}" ürünümüze gösterdiğiniz ilgi için teşekkür ederiz. Ürünümüz %100 orijinal, adınıza faturalı ve 2 yıl resmi Türkiye garantilidir. Saat 16:00'a kadar verilen tüm siparişler aynı gün korunaklı ambalaj ile kargoya teslim edilmektedir.\n\nKeyifli alışverişler dileriz.`,
+        `Merhaba ${selectedQuestion.customerName},\n\n"${selectedQuestion.productName}" ürünümüze gösterdiğiniz ilgi için teşekkür ederiz. Sorunuzu inceleyip size en kısa sürede detaylı bilgi vereceğiz.\n\nİyi alışverişler dileriz.`,
       );
     } finally {
       setIsGeneratingAi(false);
     }
   };
 
-  const handleSendAnswer = () => {
+  const handleSendAnswer = async () => {
     if (!selectedQuestion || !answerDraft.trim()) return;
-    onAnswerQuestion(selectedQuestion.id, answerDraft);
-    setAnswerDraft("");
+    setIsSending(true);
+    try {
+      await onAnswerQuestion(selectedQuestion.id, answerDraft);
+      setAnswerDraft("");
+      setDraftSource(null);
+    } finally {
+      setIsSending(false);
+    }
   };
+
+  const canAnswer = !live || (selectedQuestion?.status === "WAITING" && !selectedQuestion.awaitingApproval);
 
   // Review Actions
   const handleSelectReview = (rev: ProductReviewItem) => {
@@ -229,6 +264,7 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
                     onClick={() => {
                       setSelectedQuestion(q);
                       setAnswerDraft("");
+                      setDraftSource(null);
                     }}
                     className={`w-full text-left p-3.5 rounded-xl transition-all ${
                       isSelected
@@ -257,9 +293,17 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
 
                     <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-200/50 text-[10px]">
                       <span className="text-slate-500 font-medium">{q.customerName}</span>
-                      {q.status === "WAITING" ? (
+                      {q.status === "WAITING" && q.awaitingApproval ? (
+                        <span className="text-indigo-600 font-bold flex items-center">
+                          <ShieldCheck className="w-3 h-3 mr-1" /> Onay bekliyor
+                        </span>
+                      ) : q.status === "WAITING" ? (
                         <span className="text-amber-600 font-bold flex items-center">
                           <Clock className="w-3 h-3 mr-1" /> Bekliyor
+                        </span>
+                      ) : q.status === "REJECTED" ? (
+                        <span className="text-slate-400 font-bold flex items-center">
+                          <AlertTriangle className="w-3 h-3 mr-1" /> Kapandı
                         </span>
                       ) : (
                         <span className="text-emerald-600 font-bold flex items-center">
@@ -301,7 +345,7 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
                   <span className="text-xs font-bold text-slate-700">Müşteriye Gönderilecek Yanıt:</span>
                   <button
                     onClick={handleGenerateAiReply}
-                    disabled={isGeneratingAi}
+                    disabled={isGeneratingAi || !canAnswer}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center space-x-1.5 shadow-sm transition-all"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-indigo-200" />
@@ -309,9 +353,30 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
                   </button>
                 </div>
 
+                {live && selectedQuestion.answer && (
+                  <p className="text-xs text-slate-700 bg-emerald-50 border border-emerald-100 rounded-lg p-3">
+                    <strong>Gönderilen yanıt:</strong> {selectedQuestion.answer}
+                  </p>
+                )}
+                {live && !canAnswer && !selectedQuestion.answer && (
+                  <p className="text-xs text-slate-500">
+                    {selectedQuestion.awaitingApproval
+                      ? "Bu sorunun yanıtı Onaylar ekranında onayınızı bekliyor."
+                      : "Bu soru artık pazaryerinde yanıtlanamıyor."}
+                  </p>
+                )}
+                {draftSource && (
+                  <p className="text-[11px] text-slate-500">
+                    {draftSource === "gemini"
+                      ? "Taslak Gemini ile ürünün gerçek stok ve fiyat bilgisinden yazıldı. Göndermeden önce kontrol edin."
+                      : "Yapay zeka anahtarı tanımlı olmadığı için kural tabanlı taslak hazırlandı. Göndermeden önce düzenleyin."}
+                  </p>
+                )}
+
                 <textarea
                   rows={8}
                   value={answerDraft}
+                  disabled={!canAnswer}
                   onChange={(e) => setAnswerDraft(e.target.value)}
                   placeholder="Yanıtınızı buraya yazın veya AI Taslağı butonuna tıklayın..."
                   className="w-full flex-1 p-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 resize-none"
@@ -320,16 +385,20 @@ export const CustomerCommunicationView: React.FC<CustomerCommunicationViewProps>
                 <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                   <div className="flex items-center space-x-1 text-[11px] text-slate-400">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Pazaryeri iletişim kurallarına uygunluk doğrulaması devrede</span>
+                    <span>
+                      {live
+                        ? "Yanıt, siz onaylamadan müşteriye gönderilmez"
+                        : "Pazaryeri iletişim kurallarına uygunluk doğrulaması devrede"}
+                    </span>
                   </div>
 
                   <button
                     onClick={handleSendAnswer}
-                    disabled={!answerDraft.trim()}
+                    disabled={!answerDraft.trim() || !canAnswer || isSending}
                     className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold flex items-center space-x-1.5 shadow-sm"
                   >
                     <Send className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Cevabı Gönder & Pazaryerine İlet</span>
+                    <span>{live ? "Yanıtı Onaya Gönder" : "Cevabı Gönder & Pazaryerine İlet"}</span>
                   </button>
                 </div>
               </>

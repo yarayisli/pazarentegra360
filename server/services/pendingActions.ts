@@ -1,6 +1,14 @@
 import { and, desc, eq, gt, lte } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
-import { orderEvents, pendingActions, tenants } from "../db/schema";
+import { logger } from "../logger";
+import {
+  marketplaceQuestions,
+  orderEvents,
+  pendingActions,
+  productChannelListings,
+  products,
+  tenants,
+} from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
 import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
 import { evaluateAction, type OutboundAction } from "./safetyGuard";
@@ -9,7 +17,7 @@ import { evaluateAction, type OutboundAction } from "./safetyGuard";
 
 export const PENDING_ACTION_TTL_MS = 24 * 60 * 60 * 1000;
 
-export type AdapterResolver = (target: ActionTarget) => MarketplaceAdapter;
+export type AdapterResolver = (target: ActionTarget) => MarketplaceAdapter | Promise<MarketplaceAdapter>;
 export interface ActionTarget {
   tenantId: string;
   accountId: string | null;
@@ -58,7 +66,14 @@ const toView = (r: PendingActionRow): PendingActionView => ({
 async function execute(adapter: MarketplaceAdapter, action: OutboundAction): Promise<void> {
   switch (action.type) {
     case "UPDATE_STOCK_PRICE": {
-      const updates = action.updates.map(({ barcode, stock, price }) => ({ barcode, stock, price }));
+      const updates = action.updates.map(({ barcode, merchantSku, externalId, stock, price, listPrice }) => ({
+        barcode,
+        merchantSku,
+        externalId,
+        stock,
+        price,
+        listPrice,
+      }));
       await adapter.updateStockPrice(updates, { dryRun: true });
       await adapter.updateStockPrice(updates, { dryRun: false });
       return;
@@ -100,6 +115,52 @@ async function recordOrderEvent(db: AnyDb, row: PendingActionRow, outcome: strin
     .onConflictDoNothing();
 }
 
+// After a stock/price write reaches the marketplace, the stored channel listing reflects it, so
+// the next sync compares against what the channel now has (also for approved queue items).
+// Listings are matched by barcode; the stock code is used only when no listing has that barcode,
+// because variants often share a stock code.
+async function recordListingUpdates(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "UPDATE_STOCK_PRICE") return;
+  for (const u of action.updates) {
+    const scope = and(
+      eq(productChannelListings.tenantId, row.tenantId),
+      eq(productChannelListings.marketplace, row.marketplace),
+    );
+    const select = () =>
+      db
+        .select({ id: productChannelListings.id })
+        .from(productChannelListings)
+        .innerJoin(products, eq(products.id, productChannelListings.productId));
+    let listings = u.barcode ? await select().where(and(scope, eq(products.barcode, u.barcode))) : [];
+    if (listings.length === 0 && u.merchantSku) {
+      listings = await select().where(and(scope, eq(productChannelListings.merchantSku, u.merchantSku)));
+    }
+    const set: Partial<typeof productChannelListings.$inferInsert> = { lastSyncAt: new Date() };
+    if (u.stock !== undefined) set.stock = u.stock;
+    if (u.price !== undefined) set.price = String(u.price);
+    for (const l of listings)
+      await db.update(productChannelListings).set(set).where(eq(productChannelListings.id, l.id));
+  }
+}
+
+// An answer the marketplace accepted closes the question locally until the next read confirms it.
+async function recordQuestionAnswered(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "ANSWER_QUESTION" || !row.accountId) return;
+  const now = new Date();
+  await db
+    .update(marketplaceQuestions)
+    .set({ status: "ANSWERED", answer: action.answer, answeredAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(marketplaceQuestions.tenantId, row.tenantId),
+        eq(marketplaceQuestions.accountId, row.accountId),
+        eq(marketplaceQuestions.externalId, action.externalId),
+      ),
+    );
+}
+
 async function runAndFinish(
   db: AnyDb,
   row: PendingActionRow,
@@ -108,7 +169,7 @@ async function runAndFinish(
 ): Promise<PendingActionRow> {
   const action = row.payload as OutboundAction;
   try {
-    const adapter = resolve({
+    const adapter = await resolve({
       tenantId: row.tenantId,
       accountId: row.accountId,
       marketplace: row.marketplace as MarketplaceCode,
@@ -119,7 +180,14 @@ async function runAndFinish(
       .set({ status: "EXECUTED", executedAt: new Date() })
       .where(eq(pendingActions.id, row.id))
       .returning();
-    await recordOrderEvent(db, row, "EXECUTED", userId);
+    // The marketplace already applied the write: a local bookkeeping error must not turn it into FAILED.
+    try {
+      await recordListingUpdates(db, row);
+      await recordQuestionAnswered(db, row);
+      await recordOrderEvent(db, row, "EXECUTED", userId);
+    } catch (err) {
+      logger.error({ err, pendingActionId: row.id }, "bookkeeping after an executed action failed");
+    }
     return done;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

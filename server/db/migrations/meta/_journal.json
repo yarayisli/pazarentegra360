@@ -36,6 +36,27 @@
       "when": 1792426006302,
       "tag": "0004_exotic_makkari",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797617112687,
+      "tag": "0005_catalog_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797619670568,
+      "tag": "0006_stock_push_tracking",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797620593632,
+      "tag": "0007_marketplace_questions",
+      "breakpoints": true
     }
   ]
 }

@@ -44,6 +44,8 @@ export interface WriteOptions {
 export interface WriteResult {
   dryRun: boolean;
   applied: boolean;
+  /** Marketplace batch/task ids for asynchronous writes (e.g. Trendyol batchRequestId, n11 task id). */
+  references?: string[];
 }
 
 export interface OrdersQuery extends PageRequest {
@@ -69,14 +71,22 @@ export interface MarketplaceOrder {
   totalPrice: number;
   lines: MarketplaceOrderLine[];
   createdAt: number;
+  grossAmount?: number;
+  customerFirstName?: string;
+  customerLastName?: string;
+  cargoProviderName?: string;
+  cargoTrackingNumber?: string;
 }
 
 export interface MarketplaceProduct {
   externalId: string;
+  /** May be empty on channels that do not expose barcodes (e.g. Hepsiburada listings). */
   barcode: string;
   merchantSku: string;
   title: string;
   price: number;
+  /** Strike-through price, when the channel has one. */
+  listPrice?: number;
   stock: number;
 }
 
@@ -84,7 +94,13 @@ export interface MarketplaceQuestion {
   externalId: string;
   text: string;
   productBarcode?: string;
-  status: "WAITING" | "ANSWERED";
+  /** The marketplace's own product id, when the question API gives one. */
+  productExternalId?: string;
+  productName?: string;
+  /** Only set when the customer chose to show their name. */
+  customerName?: string;
+  /** WAITING can be answered; CLOSED can no longer be answered (expired, reported, rejected). */
+  status: "WAITING" | "ANSWERED" | "CLOSED";
   answer?: string;
   createdAt: number;
 }
@@ -108,14 +124,25 @@ export interface MarketplaceSettlement {
 
 export interface StockPriceUpdate {
   barcode: string;
+  /** Seller stock code; n11 and Hepsiburada identify listings by it. */
+  merchantSku?: string;
+  /** Channel listing id (e.g. Hepsiburada SKU), when known. */
+  externalId?: string;
   stock?: number;
   price?: number;
+  /** Strike-through price; adapters default it to `price`. */
+  listPrice?: number;
 }
 
 export interface OrderStatusUpdate {
   externalId: string;
   status: PackageStatus;
   invoiceNumber?: string;
+}
+
+export interface QuestionsQuery extends PageRequest {
+  /** Only questions in this state; adapters that cannot filter return every state. */
+  status?: "WAITING" | "ANSWERED";
 }
 
 export interface QuestionAnswer {
@@ -131,7 +158,7 @@ export interface MarketplaceAdapter {
   fetchProducts(query?: PageRequest): Promise<Page<MarketplaceProduct>>;
   updateStockPrice(updates: StockPriceUpdate[], options?: WriteOptions): Promise<WriteResult>;
   updateOrderStatus(update: OrderStatusUpdate, options?: WriteOptions): Promise<WriteResult>;
-  fetchQuestions(query?: PageRequest): Promise<Page<MarketplaceQuestion>>;
+  fetchQuestions(query?: QuestionsQuery): Promise<Page<MarketplaceQuestion>>;
   answerQuestion(answer: QuestionAnswer, options?: WriteOptions): Promise<WriteResult>;
   fetchClaims(query?: PageRequest): Promise<Page<MarketplaceClaim>>;
   fetchSettlements(query?: PageRequest): Promise<Page<MarketplaceSettlement>>;

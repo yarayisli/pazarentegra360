@@ -153,6 +153,8 @@ export interface CustomerQuestion {
   answer?: string;
   answeredAt?: string;
   orderNumber?: string;
+  /** Live mode: the seller's answer waits in the approval queue. */
+  awaitingApproval?: boolean;
 }
 
 export interface MarketplaceCredentials {

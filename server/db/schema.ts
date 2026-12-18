@@ -239,6 +239,39 @@ export const pendingActions = pgTable(
   (t) => [index("pending_actions_tenant_status_idx").on(t.tenantId, t.status, t.createdAt)],
 );
 
+// Customer product questions read from the marketplaces (ADR 0020). Answers go out only through
+// the safety brake (ANSWER_QUESTION always waits for a human), never automatically.
+export const marketplaceQuestions = pgTable(
+  "marketplace_questions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => marketplaceAccounts.id, { onDelete: "cascade" }),
+    marketplace: text("marketplace").notNull(),
+    externalId: text("external_id").notNull(),
+    text: text("text").notNull(),
+    productId: uuid("product_id").references(() => products.id, { onDelete: "set null" }),
+    productExternalId: text("product_external_id"),
+    productName: text("product_name"),
+    customerName: text("customer_name"),
+    status: text("status").notNull(), // WAITING | ANSWERED | CLOSED
+    answer: text("answer"),
+    // When the customer asked; marketplaces that give no date get the first time we saw it.
+    askedAt: timestamp("asked_at", { withTimezone: true }).notNull(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    // The approval-queue item holding the seller's answer, while it waits or after it ran.
+    pendingActionId: uuid("pending_action_id").references(() => pendingActions.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("questions_account_external_uq").on(t.accountId, t.externalId),
+    index("questions_tenant_status_idx").on(t.tenantId, t.status, t.askedAt),
+  ],
+);
+
 // Who changed what, per tenant (ADR 0016). Never holds secret values.
 export const auditLogs = pgTable(
   "audit_logs",

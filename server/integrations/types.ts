@@ -94,7 +94,13 @@ export interface MarketplaceQuestion {
   externalId: string;
   text: string;
   productBarcode?: string;
-  status: "WAITING" | "ANSWERED";
+  /** The marketplace's own product id, when the question API gives one. */
+  productExternalId?: string;
+  productName?: string;
+  /** Only set when the customer chose to show their name. */
+  customerName?: string;
+  /** WAITING can be answered; CLOSED can no longer be answered (expired, reported, rejected). */
+  status: "WAITING" | "ANSWERED" | "CLOSED";
   answer?: string;
   createdAt: number;
 }
@@ -134,6 +140,11 @@ export interface OrderStatusUpdate {
   invoiceNumber?: string;
 }
 
+export interface QuestionsQuery extends PageRequest {
+  /** Only questions in this state; adapters that cannot filter return every state. */
+  status?: "WAITING" | "ANSWERED";
+}
+
 export interface QuestionAnswer {
   externalId: string;
   answer: string;
@@ -147,7 +158,7 @@ export interface MarketplaceAdapter {
   fetchProducts(query?: PageRequest): Promise<Page<MarketplaceProduct>>;
   updateStockPrice(updates: StockPriceUpdate[], options?: WriteOptions): Promise<WriteResult>;
   updateOrderStatus(update: OrderStatusUpdate, options?: WriteOptions): Promise<WriteResult>;
-  fetchQuestions(query?: PageRequest): Promise<Page<MarketplaceQuestion>>;
+  fetchQuestions(query?: QuestionsQuery): Promise<Page<MarketplaceQuestion>>;
   answerQuestion(answer: QuestionAnswer, options?: WriteOptions): Promise<WriteResult>;
   fetchClaims(query?: PageRequest): Promise<Page<MarketplaceClaim>>;
   fetchSettlements(query?: PageRequest): Promise<Page<MarketplaceSettlement>>;

@@ -80,6 +80,8 @@ src/                React arayüzü
 
 Katalog API'si (ADR 0019): `GET /api/products`, `GET /api/orders`, `PUT /api/products/:id/stock`, `PUT /api/products/:id/price`, `POST /api/marketplace-accounts/:id/sync`, `POST /api/sync`.
 
+Müşteri soruları ve öneriler (ADR 0020): `GET /api/questions?status=WAITING`, `POST /api/questions/:id/draft` (AI taslağı; `GEMINI_API_KEY` yoksa kural tabanlı), `POST /api/questions/:id/answer` (yanıtı onay kuyruğuna koyar; müşteriye ancak `POST /api/pending-actions/:id/approve` ile gider), `GET /api/ai/suggestions` (`?summary=1` ile Gemini özeti). Sorular Trendyol ve n11 için okunur; n11 soru listesi dakikada bir okunabilir. Hepsiburada soruları henüz desteklenmiyor.
+
 Mimari kararlar [`docs/adr/`](docs/adr/) altında, pazaryeri bilgileri [`docs/pazaryerleri/`](docs/pazaryerleri/) altındadır.
 
 Üretim dağıtımı (Dockerfile, API + worker + migration, env değişkenleri): [`docs/dağıtım.md`](docs/dağıtım.md).

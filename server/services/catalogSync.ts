@@ -10,6 +10,7 @@ import {
   productChannelListings,
   products,
 } from "../db/schema";
+import { syncQuestions, type QuestionSyncResult } from "./questions";
 import { describeMarketplaceError } from "../integrations/describeError";
 import type { MarketplaceAdapter, MarketplaceCode, MarketplaceOrder } from "../integrations/types";
 import { listConnectedAccounts, type AccountWithConfig } from "./marketplaceAccounts";
@@ -575,10 +576,13 @@ export interface AccountSyncSummary {
   products?: ProductSyncResult;
   orders?: OrderSyncResult;
   stockPush?: PushResult[];
+  questions?: QuestionSyncResult;
+  /** Question read failed; kept apart so it never fails the catalog/order sync. */
+  questionsError?: string;
   error?: string;
 }
 
-export type SyncScope = "all" | "products" | "orders";
+export type SyncScope = "all" | "products" | "orders" | "questions";
 
 /** Full sync of one account: catalog, orders, then pushes master stock that channels don't have yet. */
 export async function syncAccount(
@@ -596,11 +600,18 @@ export async function syncAccount(
       accountId: account.id,
       marketplace: account.marketplace,
     });
-    if (scope !== "orders") summary.products = await syncProducts(db, target, adapter, opts.now);
-    if (scope !== "products") {
+    if (scope === "all" || scope === "products") summary.products = await syncProducts(db, target, adapter, opts.now);
+    if (scope === "all" || scope === "orders") {
       summary.orders = await syncOrders(db, target, adapter, opts.now);
       // Every due product, also ones left over from an earlier run that failed or stopped early.
       summary.stockPush = await pushStock(db, { tenantId: account.tenantId, userId: opts.userId ?? null }, resolve);
+    }
+    if (scope === "all" || scope === "questions") {
+      try {
+        summary.questions = await syncQuestions(db, target, adapter, opts.now);
+      } catch (err) {
+        summary.questionsError = describeMarketplaceError(err);
+      }
     }
     await db.update(marketplaceAccounts).set({ lastSyncError: null }).where(eq(marketplaceAccounts.id, account.id));
   } catch (err) {

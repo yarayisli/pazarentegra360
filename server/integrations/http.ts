@@ -110,6 +110,8 @@ export interface HttpClientOptions {
 export interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
+  /** Sent as-is instead of a JSON body (e.g. a SOAP envelope); set its Content-Type in `headers`. */
+  rawBody?: string;
   headers?: Record<string, string>;
   log?: HttpLogger;
 }
@@ -168,7 +170,7 @@ export function createHttpClient(options: HttpClientOptions) {
     }
     const headers: Record<string, string> = { Accept: "application/json", ...options.headers, ...opts.headers };
     if (options.authorization) headers.Authorization = await options.authorization();
-    const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+    const body = opts.rawBody ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body));
     if (body !== undefined && !Object.keys(headers).some((h) => h.toLowerCase() === "content-type")) {
       headers["Content-Type"] = "application/json";
     }

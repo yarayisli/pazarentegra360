@@ -23,7 +23,7 @@ const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ success: false, error: { code, message } });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPES: SyncScope[] = ["all", "products", "orders"];
+const SCOPES: SyncScope[] = ["all", "products", "orders", "questions"];
 
 const stockBody = z.object({ stock: z.number().int().min(0).max(1_000_000) });
 const priceBody = z.object({

@@ -20,9 +20,11 @@ import type {
   MarketplaceAdapter,
   MarketplaceOrder,
   MarketplaceProduct,
+  MarketplaceQuestion,
   OrdersQuery,
   Page,
   PageRequest,
+  QuestionAnswer,
   StockPriceUpdate,
   WriteOptions,
   WriteResult,
@@ -41,7 +43,28 @@ const ORDER_PAGE_MAX = 200;
 /** updatePriceAndInventory: max 1000 items per request. */
 const STOCK_PRICE_BATCH = 1000;
 
-const CAPABILITIES: AdapterMethod[] = ["fetchProducts", "fetchOrders", "updateStockPrice"];
+/** Question filter: size max 50, date range max 2 weeks. */
+const QUESTION_PAGE_MAX = 50;
+const QUESTION_WINDOW_MS = 13 * 24 * 60 * 60 * 1000;
+/** createAnswer: the answer text must be 10–2000 characters. */
+export const TRENDYOL_ANSWER_MIN = 10;
+export const TRENDYOL_ANSWER_MAX = 2000;
+
+const CAPABILITIES: AdapterMethod[] = [
+  "fetchProducts",
+  "fetchOrders",
+  "updateStockPrice",
+  "fetchQuestions",
+  "answerQuestion",
+];
+
+// WAITING_FOR_APPROVE: the answer is sent and waits for Trendyol's moderation.
+// UNANSWERED: the 3 business days passed; REPORTED/REJECTED can no longer be answered here.
+const QUESTION_STATUS: Record<string, MarketplaceQuestion["status"]> = {
+  WAITING_FOR_ANSWER: "WAITING",
+  WAITING_FOR_APPROVE: "ANSWERED",
+  ANSWERED: "ANSWERED",
+};
 
 const STATUS_MAP: Record<string, PackageStatus> = {
   Created: "Created",
@@ -75,6 +98,7 @@ export function createTrendyolAdapter(config: AdapterConfig, deps: AdapterDeps =
     ...deps,
   });
   const seller = encodeURIComponent(supplierId);
+  const now = deps.now ?? Date.now;
 
   async function fetchProducts(query: PageRequest = {}): Promise<Page<MarketplaceProduct>> {
     const page = pageOf(query.cursor);
@@ -136,19 +160,49 @@ export function createTrendyolAdapter(config: AdapterConfig, deps: AdapterDeps =
     return { dryRun: false, applied: true, references };
   }
 
+  // Questions of the last ~2 weeks (the documented maximum range), every status.
+  async function fetchQuestions(query: PageRequest = {}): Promise<Page<MarketplaceQuestion>> {
+    const page = pageOf(query.cursor);
+    const size = clamp(query.pageSize, 1, QUESTION_PAGE_MAX, QUESTION_PAGE_MAX);
+    const endDate = now();
+    const res = asRecord(
+      await http.get(`qna/sellers/${seller}/questions/filter`, {
+        query: {
+          page,
+          size,
+          supplierId,
+          startDate: endDate - QUESTION_WINDOW_MS,
+          endDate,
+        },
+      }),
+    );
+    const items = asArray(res.content).map(asRecord).map(toQuestion);
+    const totalPages = num(res.totalPages);
+    return { items, nextCursor: page + 1 < totalPages ? String(page + 1) : undefined };
+  }
+
+  async function answerQuestion(answer: QuestionAnswer, options: WriteOptions = {}): Promise<WriteResult> {
+    if (options.dryRun === true) return { dryRun: true, applied: false };
+    const text = answer.answer.trim();
+    if (text.length < TRENDYOL_ANSWER_MIN || text.length > TRENDYOL_ANSWER_MAX) {
+      throw new Error(
+        `Trendyol yanıtı ${TRENDYOL_ANSWER_MIN}–${TRENDYOL_ANSWER_MAX} karakter olmalı (şu an ${text.length}).`,
+      );
+    }
+    const id = encodeURIComponent(answer.externalId);
+    const res = asRecord(await http.post(`qna/sellers/${seller}/questions/${id}/answers`, { body: { text } }));
+    return { dryRun: false, applied: true, references: res.answerId === undefined ? [] : [str(res.answerId)] };
+  }
+
   return {
     code: "trendyol",
     capabilities: new Set(CAPABILITIES),
     fetchProducts,
     fetchOrders,
     updateStockPrice,
-    ...unsupported("trendyol", [
-      "updateOrderStatus",
-      "fetchQuestions",
-      "answerQuestion",
-      "fetchClaims",
-      "fetchSettlements",
-    ]),
+    fetchQuestions,
+    answerQuestion,
+    ...unsupported("trendyol", ["updateOrderStatus", "fetchClaims", "fetchSettlements"]),
   } as MarketplaceAdapter;
 }
 
@@ -174,6 +228,20 @@ function toOrder(p: Record<string, unknown>): MarketplaceOrder {
         quantity: num(l.quantity, 1),
         price: num(l.lineUnitPrice ?? l.price),
       })),
+  };
+}
+
+function toQuestion(q: Record<string, unknown>): MarketplaceQuestion {
+  const answer = str(asRecord(q.answer).text);
+  return {
+    externalId: str(q.id),
+    text: str(q.text),
+    productName: str(q.productName) || undefined,
+    productExternalId: str(q.productMainId) || undefined,
+    customerName: q.showUserName === true ? str(q.userName) || undefined : undefined,
+    status: QUESTION_STATUS[str(q.status)] ?? "CLOSED",
+    answer: answer || undefined,
+    createdAt: num(q.creationDate, 0),
   };
 }
 

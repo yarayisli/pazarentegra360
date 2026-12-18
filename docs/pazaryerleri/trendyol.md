@@ -3,7 +3,7 @@
 ## Kaynaklar
 
 - Resmi doküman: https://developers.trendyol.com (Marketplace entegrasyonu). Son doğrulama: 2026-12-18.
-- Kullanılan sayfalar: Yetkilendirme (Authorization), Ürün Filtreleme (onaylı ürünler), Sipariş Paketlerini Çekme (getShipmentPackages v2), Stok ve Fiyat Güncelleme (updatePriceAndInventory), Toplu İşlem Kontrolü (getBatchRequestResult), servis limitleri duyurusu (14 Eylül 2026'dan itibaren).
+- Kullanılan sayfalar: Yetkilendirme (Authorization), Ürün Filtreleme (onaylı ürünler), Sipariş Paketlerini Çekme (getShipmentPackages v2), Stok ve Fiyat Güncelleme (updatePriceAndInventory), Toplu İşlem Kontrolü (getBatchRequestResult), servis limitleri duyurusu (14 Eylül 2026'dan itibaren), Müşteri Soruları servisleri (soruları filtreleme, tek soru, soru yanıtlama).
 
 ## Ortamlar
 
@@ -35,6 +35,21 @@ Stage için IP'nin Trendyol tarafından izin listesine alınması gerekir. Hesap
 | Sipariş paketleri  | `GET order/sellers/{sellerId}/v2/orders`                                  | v1 15 Ekim 2026'da kaldırıldı. `startDate`/`endDate` ms, en fazla 2 haftalık aralık, yalnızca son 1 ay. `page` 0'dan, `size` en fazla 200. `orderByField=PackageLastModifiedDate`. Alanlar: `shipmentPackageId`, `orderNumber`, `shipmentPackageStatus`, `packageTotalPrice`, `packageGrossAmount`, `currencyCode`, `orderDate`, `customerFirstName/LastName`, kargo alanları, `lines[]` (`barcode`, `stockCode`, `productName`, `quantity`, `lineUnitPrice`). |
 | Stok & fiyat       | `POST inventory/sellers/{sellerId}/products/price-and-inventory`          | Gövde `{ items: [{ barcode, quantity, salePrice, listPrice }] }`, istek başına en fazla 1000 kalem, stok en fazla 20.000. Yanıt `batchRequestId`. Aynı istek 15 dk içinde tekrarlanırsa reddedilir. Kısmi güncelleme olabilir.                                                                                                                                                                                                                                 |
 | Toplu işlem sonucu | `GET product/sellers/{sellerId}/products/batch-requests/{batchRequestId}` | Kalem bazında `status` (`SUCCESS`/`FAILED`) ve `failureReasons`. Stok/fiyat için toplu seviye durum yok. MVP'de çağrılmıyor; `batchRequestId` işlem sonucunda referans olarak saklanır.                                                                                                                                                                                                                                                                        |
+
+## Müşteri soruları (ADR 0020)
+
+Kaynak: developers.trendyol.com, müşteri soruları (Q&A) servis sayfaları. Doğrulama: 2026-12-18.
+
+| İş             | Yöntem ve yol                                        | Notlar                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Soruları çekme | `GET qna/sellers/{sellerId}/questions/filter`        | `supplierId` zorunlu (satıcı ID). `page` 0'dan, `size` varsayılan 20, en fazla 50. `startDate`/`endDate` ms, en fazla 2 haftalık aralık; tarih verilmezse son 1 hafta. `status`: `WAITING_FOR_ANSWER`, `WAITING_FOR_APPROVE`, `ANSWERED`, `REPORTED`, `REJECTED`, `UNANSWERED` (süresi dolmuş). Yanıt `content[]`: `id`, `text`, `status`, `creationDate`, `productName`, `userName`, `showUserName`, `answer.text`, `webUrl` vb.; `totalPages`. |
+| Tek soru       | `GET qna/sellers/{sellerId}/questions/{id}`          | Ayrıca `productMainId` döner. Adaptör şu an kullanmıyor.                                                                                                                                                                                                                                                                                                                                                                                         |
+| Soru yanıtlama | `POST qna/sellers/{sellerId}/questions/{id}/answers` | Gövde `{ "text": "..." }`, metin 10–2000 karakter. Yanıt `{ answerId }`. Yalnızca `WAITING_FOR_ANSWER` durumundaki soru yanıtlanabilir. Yasaklı kelime içeren yanıt reddedilir.                                                                                                                                                                                                                                                                  |
+
+- Soru 3 iş günü içinde yanıtlanmazsa `UNANSWERED` olur ve artık yanıtlanamaz. Öneri paneli 2 günden eski bekleyen soruları acil gösterir.
+- Durum eşlemesi: `WAITING_FOR_ANSWER` → `WAITING`; `WAITING_FOR_APPROVE` (yanıt Trendyol moderasyonunda) ve `ANSWERED` → `ANSWERED`; diğerleri → `CLOSED`.
+- Müşteri adı yalnızca `showUserName: true` ise saklanır.
+- Yanıt göndermek müşteriye mesaj sayılır: her zaman onay kuyruğundan geçer (ADR 0015).
 
 ## Durum eşlemesi
 

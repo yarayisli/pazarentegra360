@@ -4,6 +4,7 @@
 
 import { HB_LISTING_SIT_URL, HB_LISTING_URL, HB_OMS_SIT_URL, HB_OMS_URL } from "../hepsiburada/adapter";
 import { N11_BASE_URL } from "../n11/adapter";
+import { escapeXml, stripPrefixes, xmlText } from "../n11/soap";
 import { TRENDYOL_PROD_URL, TRENDYOL_STAGE_URL } from "../trendyol/adapter";
 
 export interface FakeProduct {
@@ -35,9 +36,24 @@ export interface FakeOrder {
   lines: FakeOrderLine[];
 }
 
+export interface FakeQuestion {
+  id: string;
+  text: string;
+  /** Fake product id (`FakeProduct.id`) the question is about. */
+  productId: string;
+  productName: string;
+  userName: string;
+  showUserName: boolean;
+  createdAt: number;
+  /** Trendyol status string, or "OPEN"/"CLOSED" for n11. */
+  status: string;
+  answer?: string;
+}
+
 export interface FakeStore {
   products: FakeProduct[];
   orders: FakeOrder[];
+  questions: FakeQuestion[];
 }
 
 export interface RecordedRequest {
@@ -96,6 +112,20 @@ export function order(i: number, overrides: Partial<FakeOrder> = {}): FakeOrder 
   };
 }
 
+export function question(i: number, overrides: Partial<FakeQuestion> = {}): FakeQuestion {
+  return {
+    id: `${5000 + i}`,
+    text: `Soru ${i}: bu ürün ne zaman kargoya verilir?`,
+    productId: "p1",
+    productName: "Ürün 1",
+    userName: "Ayşe Y.",
+    showUserName: true,
+    createdAt: Date.UTC(2026, 11, 15, 9, i),
+    status: "WAITING_FOR_ANSWER",
+    ...overrides,
+  };
+}
+
 /** Fake clock for adapter tests: `sleep` advances `now` instantly, so rate limits cost no real time. */
 export function fakeClock(start = Date.UTC(2026, 11, 18)) {
   let t = start;
@@ -116,6 +146,8 @@ export interface FakeMarketplaces {
   failures: Partial<Record<"trendyol" | "n11" | "hepsiburada", number>>;
   /** When set, n11 price/stock tasks come back as REJECT with these reasons. */
   n11RejectReasons?: string[];
+  /** When set, every n11 SOAP call answers status=failure with this message. */
+  n11SoapFailure?: string;
   fetch: typeof fetch;
   writes: (host: "trendyol" | "n11" | "hepsiburada") => RecordedRequest[];
 }
@@ -126,6 +158,7 @@ export function createFakeMarketplaces(
   const store = (s?: Partial<FakeStore>): FakeStore => ({
     products: (s?.products ?? []).map((p) => ({ ...p })),
     orders: (s?.orders ?? []).map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+    questions: (s?.questions ?? []).map((q) => ({ ...q })),
   });
   const fake: FakeMarketplaces = {
     trendyol: store(seed.trendyol),
@@ -137,16 +170,25 @@ export function createFakeMarketplaces(
       const url = new URL(String(input));
       const headers = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
       const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      const raw = typeof init?.body === "string" ? init.body : undefined;
+      // SOAP envelopes stay strings; everything else the adapters send is JSON.
+      const body: unknown = raw === undefined ? undefined : raw.startsWith("<") ? raw : JSON.parse(raw);
       fake.requests.push({ method, url, headers, body });
       if (marketplaceOf(url) === "trendyol") return trendyol(fake, url, method, headers, body);
       if (marketplaceOf(url) === "n11") return n11(fake, url, method, headers, body);
       if (marketplaceOf(url) === "hepsiburada") return hepsiburada(fake, url, method, headers, body);
       throw new Error(`Unexpected host in test: ${url.host}`);
     },
-    writes: (host) => fake.requests.filter((r) => r.method !== "GET" && marketplaceOf(r.url) === host),
+    writes: (host) => fake.requests.filter((r) => isWrite(r) && marketplaceOf(r.url) === host),
   };
   return fake;
+}
+
+// n11's SOAP question list is a POST that only reads.
+const SOAP_READS = ["GetProductQuestionListRequest"];
+function isWrite(r: RecordedRequest) {
+  const body = r.body;
+  return r.method !== "GET" && !(typeof body === "string" && SOAP_READS.some((op) => body.includes(`${op}>`)));
 }
 
 /** Exact hosts the adapters call; matching by suffix would accept look-alike hosts. */
@@ -242,12 +284,112 @@ function trendyol(fake: FakeMarketplaces, url: URL, method: string, headers: Rec
     }
     return json(200, { batchRequestId: `batch-${fake.requests.length}` });
   }
+  if (method === "GET" && path === `${base}qna/sellers/${c.supplierId}/questions/filter`) {
+    if (url.searchParams.get("supplierId") !== c.supplierId) return json(400, { message: "supplierId required" });
+    const start = Number(url.searchParams.get("startDate"));
+    const end = Number(url.searchParams.get("endDate"));
+    if (end - start > 14 * 24 * 60 * 60 * 1000) return json(400, { message: "max 2 weeks" });
+    const page = intParam(url, "page", 0);
+    const size = intParam(url, "size", 20);
+    if (size > 50) return json(400, { message: "size max 50" });
+    const rows = s.questions.filter((q) => inRange(url, q.createdAt));
+    return json(200, {
+      page,
+      size,
+      totalElements: rows.length,
+      totalPages: Math.ceil(rows.length / size),
+      content: rows.slice(page * size, page * size + size).map((q) => ({
+        id: Number(q.id),
+        text: q.text,
+        productName: q.productName,
+        userName: q.userName,
+        showUserName: q.showUserName,
+        creationDate: q.createdAt,
+        status: q.status,
+        public: true,
+        answer: q.answer === undefined ? null : { text: q.answer, creationDate: q.createdAt + 1000 },
+      })),
+    });
+  }
+  const answerPath = path.match(/^\/integration\/qna\/sellers\/(\d+)\/questions\/(\d+)\/answers$/);
+  if (method === "POST" && answerPath && answerPath[1] === c.supplierId) {
+    const q = s.questions.find((x) => x.id === answerPath[2]);
+    if (!q) return json(404, { message: "question not found" });
+    const text = (body as { text?: string }).text ?? "";
+    if (q.status !== "WAITING_FOR_ANSWER") return json(400, { message: "question is not waiting for an answer" });
+    if (text.length < 10 || text.length > 2000) return json(400, { message: "text length" });
+    q.status = "WAITING_FOR_APPROVE";
+    q.answer = text;
+    return json(200, { answerId: 9000 + Number(q.id) });
+  }
   return json(404, { message: `no route ${method} ${path}` });
+}
+
+const xmlResponse = (operation: string, inner: string) =>
+  new Response(
+    `<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body>` +
+      `<ns3:${operation}Response xmlns:ns3="http://www.n11.com/ws/schemas">${inner}</ns3:${operation}Response>` +
+      `</SOAP-ENV:Body></SOAP-ENV:Envelope>`,
+    { status: 200, headers: { "Content-Type": "text/xml;charset=UTF-8" } },
+  );
+
+const soapFailure = (operation: string, code: string, message: string) =>
+  xmlResponse(
+    operation,
+    `<result><status>failure</status><errorCode>${code}</errorCode><errorMessage>${escapeXml(message)}</errorMessage></result>`,
+  );
+
+function n11Soap(fake: FakeMarketplaces, body: unknown) {
+  const c = FAKE_CREDENTIALS.n11;
+  const xml = stripPrefixes(typeof body === "string" ? body : "");
+  const operation = ["GetProductQuestionListRequest", "SaveProductAnswerRequest"].find((op) => xml.includes(`<${op}>`));
+  if (!operation) return new Response("unknown operation", { status: 500 });
+  const name = operation.replace(/Request$/, "");
+  if (xmlText(xml, "appKey") !== c.appKey || xmlText(xml, "appSecret") !== c.appSecret) {
+    return soapFailure(name, "SELLER_API.authentication", "Geçersiz appKey/appSecret");
+  }
+  if (fake.n11SoapFailure) return soapFailure(name, "SELLER_API.error", fake.n11SoapFailure);
+  const s = fake.n11;
+  if (operation === "GetProductQuestionListRequest") {
+    if (
+      !/^\d\d\/\d\d\/\d{4}$/.test(xmlText(xml, "startDate")) ||
+      !/^\d\d\/\d\d\/\d{4}$/.test(xmlText(xml, "endDate"))
+    ) {
+      return soapFailure(name, "SELLER_API.validation", "startDate/endDate zorunlu");
+    }
+    const status = xmlText(xml, "status") || "OPEN";
+    const currentPage = Number(xmlText(xml, "currentPage"));
+    const pageSize = Number(xmlText(xml, "pageSize"));
+    const rows = s.questions.filter((q) => q.status === status);
+    const slice = rows.slice(currentPage * pageSize, currentPage * pageSize + pageSize);
+    const items = slice
+      .map(
+        (q) =>
+          `<productQuestion><answer>${escapeXml(q.answer ?? "")}</answer><id>${q.id}</id>` +
+          `<productId>${Number(q.productId.replace(/\D/g, "")) || 1}</productId>` +
+          `<productTitle>${escapeXml(q.productName)}</productTitle><question>${escapeXml(q.text)}</question>` +
+          `<questionSubject>Ürün</questionSubject></productQuestion>`,
+      )
+      .join("");
+    return xmlResponse(
+      name,
+      `<result><status>success</status></result><productQuestions>${items}</productQuestions>` +
+        `<pagingData><currentPage>${currentPage}</currentPage><pageSize>${pageSize}</pageSize>` +
+        `<totalCount>${rows.length}</totalCount><pageCount>${Math.ceil(rows.length / pageSize)}</pageCount></pagingData>`,
+    );
+  }
+  const q = s.questions.find((x) => x.id === xmlText(xml, "productQuestionId"));
+  if (!q) return soapFailure(name, "SELLER_API.notFound", "Soru bulunamadı");
+  if (q.status !== "OPEN") return soapFailure(name, "SELLER_API.answered", "Soru daha önce cevaplanmış");
+  q.answer = xmlText(xml, "answer");
+  q.status = "CLOSED";
+  return xmlResponse(name, `<result><status>success</status></result>`);
 }
 
 function n11(fake: FakeMarketplaces, url: URL, method: string, headers: Record<string, string>, body: unknown) {
   const c = FAKE_CREDENTIALS.n11;
   if (fake.failures.n11) return json(fake.failures.n11, { message: "fail" });
+  if (method === "POST" && url.pathname === "/ws/productService/") return n11Soap(fake, body);
   if (headers.appkey !== c.appKey || headers.appsecret !== c.appSecret) return json(401, { message: "unauthorized" });
   const s = fake.n11;
   if (method === "GET" && url.pathname === "/ms/product-query") {

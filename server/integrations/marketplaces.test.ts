@@ -5,13 +5,15 @@ import { runAdapterContractTests } from "./contract";
 import { describeMarketplaceError } from "./describeError";
 import { createHepsiburadaAdapter, HB_LISTING_SIT_URL, mapHepsiburadaStatus } from "./hepsiburada/adapter";
 import { MarketplaceHttpError, MarketplaceTimeoutError } from "./http";
-import { createN11Adapter, mapN11Status, N11TaskRejectedError } from "./n11/adapter";
+import { createN11Adapter, mapN11Status, n11Date, N11SoapError, N11TaskRejectedError } from "./n11/adapter";
+import { decodeXml, escapeXml, soapEnvelope, stripPrefixes, xmlBlocks, xmlText } from "./n11/soap";
 import {
   createFakeMarketplaces,
   FAKE_CREDENTIALS,
   fakeClock,
   order,
   product,
+  question,
   type FakeMarketplaces,
 } from "./testing/fakeMarketplaces";
 import { createTrendyolAdapter, mapTrendyolStatus, TRENDYOL_STAGE_URL } from "./trendyol/adapter";
@@ -19,8 +21,16 @@ import { AdapterNotRegisteredError, NotSupportedError } from "./types";
 
 const seeded = () =>
   createFakeMarketplaces({
-    trendyol: { products: [product(1), product(2), product(3)], orders: [order(1), order(2, { status: "Picking" })] },
-    n11: { products: [product(1), product(2), product(3)], orders: [order(1), order(2, { status: "Shipped" })] },
+    trendyol: {
+      products: [product(1), product(2), product(3)],
+      orders: [order(1), order(2, { status: "Picking" })],
+      questions: [question(1), question(2, { status: "ANSWERED", answer: "Aynı gün kargoya veriyoruz." })],
+    },
+    n11: {
+      products: [product(1), product(2), product(3)],
+      orders: [order(1), order(2, { status: "Shipped" })],
+      questions: [question(1, { status: "OPEN" }), question(2, { status: "CLOSED", answer: "Evet, orijinaldir." })],
+    },
     hepsiburada: {
       products: [product(1), product(2), product(3)],
       orders: [order(1, { status: "Open" }), order(2, { status: "Delivered" })],
@@ -140,8 +150,50 @@ describe("trendyol adapter", () => {
     expect(() => createTrendyolAdapter({ supplierId: "1" })).toThrow(AdapterConfigError);
   });
 
-  it("does not support order status writes or questions yet", async () => {
-    await expect(trendyol().fetchQuestions()).rejects.toBeInstanceOf(NotSupportedError);
+  it("does not support order status writes yet", async () => {
+    await expect(
+      trendyol().updateOrderStatus({ externalId: "1", status: "Picking" }, { dryRun: false }),
+    ).rejects.toBeInstanceOf(NotSupportedError);
+  });
+
+  it("lists customer questions of the last two weeks with the seller id as supplierId", async () => {
+    const fake = seeded();
+    const page = await trendyol(fake).fetchQuestions();
+    const req = fake.requests.at(-1)!;
+    expect(req.url.pathname).toBe("/integration/qna/sellers/111111/questions/filter");
+    expect(req.url.searchParams.get("supplierId")).toBe("111111");
+    const span = Number(req.url.searchParams.get("endDate")) - Number(req.url.searchParams.get("startDate"));
+    expect(span).toBeLessThanOrEqual(14 * 24 * 60 * 60 * 1000);
+    expect(page.items).toEqual([
+      expect.objectContaining({
+        externalId: "5001",
+        status: "WAITING",
+        productName: "Ürün 1",
+        customerName: "Ayşe Y.",
+      }),
+      expect.objectContaining({ externalId: "5002", status: "ANSWERED", answer: "Aynı gün kargoya veriyoruz." }),
+    ]);
+  });
+
+  it("hides the customer name unless they chose to show it, and treats expired questions as closed", async () => {
+    const fake = createFakeMarketplaces({
+      trendyol: { questions: [question(1, { showUserName: false }), question(2, { status: "UNANSWERED" })] },
+    });
+    const [hidden, expired] = (await trendyol(fake).fetchQuestions()).items;
+    expect(hidden.customerName).toBeUndefined();
+    expect(expired.status).toBe("CLOSED");
+  });
+
+  it("answers a waiting question with a 10–2000 character text", async () => {
+    const fake = seeded();
+    const a = trendyol(fake);
+    const res = await a.answerQuestion({ externalId: "5001", answer: "  Siparişler aynı gün kargoda.  " });
+    expect(res).toEqual({ dryRun: false, applied: true, references: ["14001"] });
+    const write = fake.writes("trendyol").at(-1)!;
+    expect(write.url.pathname).toBe("/integration/qna/sellers/111111/questions/5001/answers");
+    expect(write.body).toEqual({ text: "Siparişler aynı gün kargoda." });
+    await expect(a.answerQuestion({ externalId: "5001", answer: "kısa" })).rejects.toThrow(/10–2000/);
+    expect(fake.writes("trendyol")).toHaveLength(1);
   });
 });
 
@@ -221,6 +273,74 @@ describe("n11 adapter", () => {
     expect(mapN11Status("Unpacked")).toBe("Picking");
     expect(mapN11Status("UnSupplied")).toBe("Cancelled");
     expect(mapN11Status("Delivered")).toBe("Delivered");
+  });
+});
+
+describe("n11 product questions (SOAP)", () => {
+  it("lists open questions with credentials in the envelope, never in headers", async () => {
+    const fake = seeded();
+    const page = await n11(fake).fetchQuestions();
+    const req = fake.requests.at(-1)!;
+    expect(req.url.href).toBe("https://api.n11.com/ws/productService/");
+    expect(req.headers["Content-Type"]).toBe("text/xml; charset=utf-8");
+    expect(req.headers.appkey).toBeUndefined();
+    const xml = stripPrefixes(String(req.body));
+    expect(xmlText(xml, "status")).toBe("OPEN");
+    expect(xmlText(xml, "startDate")).toBe("04/12/2026");
+    expect(xmlText(xml, "endDate")).toBe("18/12/2026");
+    expect(page.items).toEqual([
+      expect.objectContaining({ externalId: "5001", status: "WAITING", productExternalId: "1", productName: "Ürün 1" }),
+    ]);
+    expect(page.nextCursor).toBeUndefined();
+  });
+
+  it("lists answered questions when asked for ANSWERED", async () => {
+    const page = await n11().fetchQuestions({ status: "ANSWERED" });
+    expect(page.items).toEqual([
+      expect.objectContaining({ externalId: "5002", status: "ANSWERED", answer: "Evet, orijinaldir." }),
+    ]);
+  });
+
+  it("saves an answer once, escaping XML, and reports n11's failure message", async () => {
+    const fake = seeded();
+    const a = n11(fake);
+    await a.answerQuestion({ externalId: "5001", answer: "Evet <orijinal> & faturalı" });
+    expect(fake.n11.questions[0]).toMatchObject({ status: "CLOSED", answer: "Evet <orijinal> & faturalı" });
+    expect(String(fake.requests.at(-1)!.body)).toContain("Evet &lt;orijinal&gt; &amp; faturalı");
+    const again = a.answerQuestion({ externalId: "5001", answer: "Tekrar" });
+    await expect(again).rejects.toBeInstanceOf(N11SoapError);
+    await expect(a.answerQuestion({ externalId: "5001", answer: "Tekrar" })).rejects.toThrow(/daha önce cevaplanmış/);
+  });
+
+  it("rejects an empty or too long answer before calling n11", async () => {
+    const fake = seeded();
+    await expect(n11(fake).answerQuestion({ externalId: "5001", answer: "   " })).rejects.toThrow(/1–2048/);
+    await expect(n11(fake).answerQuestion({ externalId: "5001", answer: "a".repeat(2049) })).rejects.toThrow(/1–2048/);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("turns a failure result into N11SoapError", async () => {
+    const fake = seeded();
+    fake.n11SoapFailure = "Ürün soruları dakikada 1 kez listelenebilir";
+    await expect(n11(fake).fetchQuestions()).rejects.toThrow(/dakikada 1 kez/);
+  });
+
+  it("formats dates as DD/MM/YYYY in Turkish time", () => {
+    expect(n11Date(Date.UTC(2026, 11, 31, 22, 0))).toBe("01/01/2027");
+    expect(n11Date(Date.UTC(2026, 0, 5, 12, 0))).toBe("05/01/2026");
+  });
+
+  it("builds and reads SOAP XML safely", () => {
+    const env = soapEnvelope("SaveProductAnswerRequest", { auth: { appKey: "k" }, answer: `a"'<>&`, skip: undefined });
+    expect(env).toContain("<sch:SaveProductAnswerRequest><auth><appKey>k</appKey></auth>");
+    expect(env).toContain("<answer>a&quot;&apos;&lt;&gt;&amp;</answer>");
+    expect(env).not.toContain("<skip>");
+    expect(decodeXml("&#x41;&#66;&amp;lt;&bogus;&#99999999;")).toBe("AB&lt;&bogus;&#99999999;");
+    expect(escapeXml("x")).toBe("x");
+    const xml = stripPrefixes("<ns3:r><a>1</a><a>2</a><b>unterminated</ns3:r>");
+    expect(xmlBlocks(xml, "a")).toEqual(["1", "2"]);
+    expect(xmlBlocks(xml, "b")).toEqual([]);
+    expect(xmlText(xml, "missing")).toBe("");
   });
 });
 

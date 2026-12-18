@@ -1,7 +1,14 @@
 import { and, desc, eq, gt, lte } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { logger } from "../logger";
-import { orderEvents, pendingActions, productChannelListings, products, tenants } from "../db/schema";
+import {
+  marketplaceQuestions,
+  orderEvents,
+  pendingActions,
+  productChannelListings,
+  products,
+  tenants,
+} from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
 import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
 import { evaluateAction, type OutboundAction } from "./safetyGuard";
@@ -137,6 +144,23 @@ async function recordListingUpdates(db: AnyDb, row: PendingActionRow) {
   }
 }
 
+// An answer the marketplace accepted closes the question locally until the next read confirms it.
+async function recordQuestionAnswered(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "ANSWER_QUESTION" || !row.accountId) return;
+  const now = new Date();
+  await db
+    .update(marketplaceQuestions)
+    .set({ status: "ANSWERED", answer: action.answer, answeredAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(marketplaceQuestions.tenantId, row.tenantId),
+        eq(marketplaceQuestions.accountId, row.accountId),
+        eq(marketplaceQuestions.externalId, action.externalId),
+      ),
+    );
+}
+
 async function runAndFinish(
   db: AnyDb,
   row: PendingActionRow,
@@ -159,6 +183,7 @@ async function runAndFinish(
     // The marketplace already applied the write: a local bookkeeping error must not turn it into FAILED.
     try {
       await recordListingUpdates(db, row);
+      await recordQuestionAnswered(db, row);
       await recordOrderEvent(db, row, "EXECUTED", userId);
     } catch (err) {
       logger.error({ err, pendingActionId: row.id }, "bookkeeping after an executed action failed");

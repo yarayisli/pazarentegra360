@@ -20,13 +20,17 @@ import type {
   MarketplaceAdapter,
   MarketplaceOrder,
   MarketplaceProduct,
+  MarketplaceQuestion,
   OrdersQuery,
   Page,
   PageRequest,
+  QuestionAnswer,
+  QuestionsQuery,
   StockPriceUpdate,
   WriteOptions,
   WriteResult,
 } from "../types";
+import { soapEnvelope, stripPrefixes, xmlBlocks, xmlText } from "./soap";
 
 // n11 REST API (docs/pazaryerleri/n11.md). Verified against developer.n11.com on 2026-12-18.
 
@@ -40,7 +44,23 @@ const ORDER_PAGE_MAX = 100;
 /** price-stock-update: max 1000 SKUs per request. */
 const SKU_BATCH = 1000;
 
-const CAPABILITIES: AdapterMethod[] = ["fetchProducts", "fetchOrders", "updateStockPrice"];
+/** Product Q&A runs on the SOAP ProductService (ürün soru-cevap servisi). */
+export const N11_SOAP_URL = `${N11_BASE_URL}ws/`;
+const PRODUCT_SERVICE = "productService/";
+/** "Ürün soruları dakikada 1 kez listelenebilmektedir": one page per call, callers keep a minute apart. */
+export const N11_QUESTION_LIST_INTERVAL_MS = 60_000;
+const QUESTION_PAGE_SIZE = 100;
+const QUESTION_WINDOW_DAYS = 14;
+/** SaveProductAnswer: 1–2048 characters, and a question can be answered only once. */
+export const N11_ANSWER_MAX = 2048;
+
+const CAPABILITIES: AdapterMethod[] = [
+  "fetchProducts",
+  "fetchOrders",
+  "updateStockPrice",
+  "fetchQuestions",
+  "answerQuestion",
+];
 
 const FROM_N11: Record<string, PackageStatus> = {
   Created: "Created",
@@ -64,6 +84,24 @@ export class N11TaskRejectedError extends Error {
   }
 }
 
+export class N11SoapError extends Error {
+  constructor(
+    readonly operation: string,
+    readonly errorCode: string,
+    message: string,
+  ) {
+    super(`n11 ${operation} başarısız: ${message || errorCode || "neden belirtilmedi"}`);
+    this.name = "N11SoapError";
+  }
+}
+
+/** n11 SOAP dates are DD/MM/YYYY in Turkish time (UTC+3, no daylight saving). */
+export function n11Date(ms: number): string {
+  const d = new Date(ms + 3 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+}
+
 export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}): MarketplaceAdapter {
   const { appKey, appSecret } = requireFields("n11", config, ["appKey", "appSecret"]);
   const http = createHttpClient({
@@ -74,6 +112,23 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
     rateLimit: { requestsPerSecond: 5, burst: 5 },
     ...deps,
   });
+  // SOAP credentials travel in the envelope, not in headers.
+  const soap = createHttpClient({ baseUrl: N11_SOAP_URL, rateLimit: { requestsPerSecond: 1, burst: 1 }, ...deps });
+  const now = deps.now ?? Date.now;
+  const auth = { appKey, appSecret };
+
+  async function call(operation: string, body: Record<string, Parameters<typeof soapEnvelope>[1][string]>) {
+    const text = await soap.post<unknown>(PRODUCT_SERVICE, {
+      rawBody: soapEnvelope(operation, { auth, ...body }),
+      headers: { "Content-Type": "text/xml; charset=utf-8", Accept: "text/xml", SOAPAction: '""' },
+    });
+    const xml = stripPrefixes(typeof text === "string" ? text : "");
+    const [result] = xmlBlocks(xml, "result");
+    if (xmlText(result ?? "", "status") !== "success") {
+      throw new N11SoapError(operation, xmlText(result ?? xml, "errorCode"), xmlText(result ?? xml, "errorMessage"));
+    }
+    return xml;
+  }
 
   async function fetchProducts(query: PageRequest = {}): Promise<Page<MarketplaceProduct>> {
     const page = pageOf(query.cursor);
@@ -134,13 +189,56 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
     return { dryRun: false, applied: true, references };
   }
 
+  // OPEN (waiting) questions by default, or CLOSED (answered) ones, from the last two weeks.
+  async function fetchQuestions(query: QuestionsQuery = {}): Promise<Page<MarketplaceQuestion>> {
+    const page = pageOf(query.cursor);
+    const pageSize = clamp(query.pageSize, 1, QUESTION_PAGE_SIZE, QUESTION_PAGE_SIZE);
+    const end = now();
+    const xml = await call("GetProductQuestionListRequest", {
+      productQuestionSearch: {
+        status: query.status === "ANSWERED" ? "CLOSED" : "OPEN",
+        startDate: n11Date(end - QUESTION_WINDOW_DAYS * 24 * 60 * 60 * 1000),
+        endDate: n11Date(end),
+      },
+      pagingData: { currentPage: page, pageSize },
+    });
+    const items = xmlBlocks(xml, "productQuestion").map((q): MarketplaceQuestion => {
+      const answer = xmlText(q, "answer");
+      return {
+        externalId: xmlText(q, "id"),
+        text: xmlText(q, "question"),
+        productExternalId: xmlText(q, "productId") || undefined,
+        productName: xmlText(q, "productTitle") || undefined,
+        status: query.status === "ANSWERED" || answer ? "ANSWERED" : "WAITING",
+        answer: answer || undefined,
+        // The list carries no question date; the sync keeps the first time it saw the question.
+        createdAt: 0,
+      };
+    });
+    const paging = xmlBlocks(xml, "pagingData").at(-1) ?? "";
+    const pageCount = num(Number(xmlText(paging, "pageCount")));
+    return { items, nextCursor: page + 1 < pageCount ? String(page + 1) : undefined };
+  }
+
+  async function answerQuestion(answer: QuestionAnswer, options: WriteOptions = {}): Promise<WriteResult> {
+    if (options.dryRun === true) return { dryRun: true, applied: false };
+    const text = answer.answer.trim();
+    if (text.length < 1 || text.length > N11_ANSWER_MAX) {
+      throw new Error(`n11 yanıtı 1–${N11_ANSWER_MAX} karakter olmalı (şu an ${text.length}).`);
+    }
+    await call("SaveProductAnswerRequest", { productQuestionId: answer.externalId, answer: text });
+    return { dryRun: false, applied: true, references: [answer.externalId] };
+  }
+
   return {
     code: "n11",
     capabilities: new Set(CAPABILITIES),
     fetchProducts,
     fetchOrders,
     updateStockPrice,
-    ...unsupported("n11", ["updateOrderStatus", "fetchQuestions", "answerQuestion", "fetchClaims", "fetchSettlements"]),
+    fetchQuestions,
+    answerQuestion,
+    ...unsupported("n11", ["updateOrderStatus", "fetchClaims", "fetchSettlements"]),
   } as MarketplaceAdapter;
 }
 

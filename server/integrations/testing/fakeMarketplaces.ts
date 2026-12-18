@@ -2,6 +2,10 @@
 // They answer the request shapes documented in docs/pazaryerleri/*.md so adapters, the sync
 // service and routes can be exercised end to end without any network access (ADR 0014).
 
+import { HB_LISTING_SIT_URL, HB_LISTING_URL, HB_OMS_SIT_URL, HB_OMS_URL } from "../hepsiburada/adapter";
+import { N11_BASE_URL } from "../n11/adapter";
+import { TRENDYOL_PROD_URL, TRENDYOL_STAGE_URL } from "../trendyol/adapter";
+
 export interface FakeProduct {
   id: string;
   barcode: string;
@@ -135,23 +139,29 @@ export function createFakeMarketplaces(
       const method = init?.method ?? "GET";
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       fake.requests.push({ method, url, headers, body });
-      if (url.host.endsWith("trendyol.com")) return trendyol(fake, url, method, headers, body);
-      if (url.host === "api.n11.com") return n11(fake, url, method, headers, body);
-      if (url.host.endsWith("hepsiburada.com")) return hepsiburada(fake, url, method, headers, body);
+      if (marketplaceOf(url) === "trendyol") return trendyol(fake, url, method, headers, body);
+      if (marketplaceOf(url) === "n11") return n11(fake, url, method, headers, body);
+      if (marketplaceOf(url) === "hepsiburada") return hepsiburada(fake, url, method, headers, body);
       throw new Error(`Unexpected host in test: ${url.host}`);
     },
-    writes: (host) =>
-      fake.requests.filter(
-        (r) =>
-          r.method !== "GET" &&
-          (host === "trendyol"
-            ? r.url.host.endsWith("trendyol.com")
-            : host === "n11"
-              ? r.url.host === "api.n11.com"
-              : r.url.host.endsWith("hepsiburada.com")),
-      ),
+    writes: (host) => fake.requests.filter((r) => r.method !== "GET" && marketplaceOf(r.url) === host),
   };
   return fake;
+}
+
+/** Exact hosts the adapters call; matching by suffix would accept look-alike hosts. */
+const HOSTS: Record<string, "trendyol" | "n11" | "hepsiburada"> = {
+  [new URL(TRENDYOL_PROD_URL).host]: "trendyol",
+  [new URL(TRENDYOL_STAGE_URL).host]: "trendyol",
+  [new URL(N11_BASE_URL).host]: "n11",
+  [new URL(HB_LISTING_URL).host]: "hepsiburada",
+  [new URL(HB_LISTING_SIT_URL).host]: "hepsiburada",
+  [new URL(HB_OMS_URL).host]: "hepsiburada",
+  [new URL(HB_OMS_SIT_URL).host]: "hepsiburada",
+};
+
+function marketplaceOf(url: URL): "trendyol" | "n11" | "hepsiburada" | undefined {
+  return Object.hasOwn(HOSTS, url.host) ? HOSTS[url.host] : undefined;
 }
 
 function trendyol(fake: FakeMarketplaces, url: URL, method: string, headers: Record<string, string>, body: unknown) {

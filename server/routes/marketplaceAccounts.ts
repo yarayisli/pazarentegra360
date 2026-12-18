@@ -2,7 +2,7 @@ import { Router, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import type { AnyDb } from "../db/seed";
 import { tenantIdOf } from "../middleware/auth";
-import { verifyCredentials } from "../integrations/trendyol/credentials";
+import { describeMarketplaceError } from "../integrations/describeError";
 import { recordAudit } from "../services/audit";
 import { EncryptionKeyError } from "../services/crypto";
 import {
@@ -14,7 +14,13 @@ import {
   sanitizeConfig,
   testAccount,
   updateAccount,
+  type ConnectionCheck,
 } from "../services/marketplaceAccounts";
+import { unavailableAdapterResolver, type AdapterResolver } from "../services/pendingActions";
+
+// Marketplaces with a real adapter; others (ikas) only get the required-fields check.
+const VERIFIABLE = new Set(["trendyol", "hepsiburada", "n11"]);
+const LABEL: Record<string, string> = { trendyol: "Trendyol", hepsiburada: "Hepsiburada", n11: "N11", ikas: "ikas" };
 
 const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ success: false, error: { code, message } });
@@ -22,7 +28,7 @@ const fail = (res: Response, status: number, code: string, message: string) =>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const notFound = (res: Response) => fail(res, 404, "NOT_FOUND", "Hesap bulunamadı.");
 
-export function createMarketplaceAccountsRouter(db: AnyDb) {
+export function createMarketplaceAccountsRouter(db: AnyDb, resolve: AdapterResolver = unavailableAdapterResolver) {
   const router = Router();
   const base = "/api/marketplace-accounts";
 
@@ -99,15 +105,30 @@ export function createMarketplaceAccountsRouter(db: AnyDb) {
   router.post(`${base}/:id/test`, async (req, res, next) => {
     try {
       if (!UUID.test(req.params.id)) return notFound(res);
-      const result = await testAccount(db, tenantIdOf(req), req.params.id);
+      const tenantId = tenantIdOf(req);
+      // A real, read-only call: one product page. Nothing is written to the marketplace.
+      const check: ConnectionCheck = async (account) => {
+        if (!VERIFIABLE.has(account.marketplace)) return;
+        const adapter = await resolve({ tenantId, accountId: account.id, marketplace: account.marketplace });
+        await adapter.fetchProducts({ pageSize: 1 });
+      };
+      const result = await testAccount(db, tenantId, req.params.id, check);
       if (!result) return notFound(res);
       if (result.missing.length > 0) {
         return fail(res, 400, "MISSING_FIELDS", `Eksik alanlar: ${result.missing.join(", ")}`);
       }
-      const message =
-        result.marketplace === "trendyol"
-          ? verifyCredentials(String(result.config.supplierId)).message
-          : "Kimlik bilgileri kaydedildi.";
+      await recordAudit(db, req, {
+        action: "marketplace_account.test",
+        targetType: "marketplace_account",
+        targetId: req.params.id,
+        summary: `${result.marketplace}: ${result.status}`,
+      });
+      if (result.error) {
+        return fail(res, 502, "CONNECTION_FAILED", describeMarketplaceError(result.error));
+      }
+      const message = VERIFIABLE.has(result.marketplace)
+        ? `${LABEL[result.marketplace]} bağlantısı başarılı: API isteği yanıt verdi.`
+        : "Kimlik bilgileri kaydedildi.";
       res.json({ success: true, status: result.status, message });
     } catch (err) {
       next(err);

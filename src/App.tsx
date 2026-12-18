@@ -1,6 +1,18 @@
 import React, { Suspense, useState, useEffect } from "react";
 import { Header } from "./components/Header";
 import { applyAccounts, listAccounts } from "./api/marketplaceAccounts";
+import {
+  describeStockPush,
+  describeSync,
+  listOrders,
+  listProducts,
+  setProductStock,
+  syncAll,
+  toProductItem,
+  toShipmentPackage,
+} from "./api/catalog";
+import { ApiError } from "./api/client";
+import { isDemoMode } from "./demoMode";
 import { clearLegacyCredentials, EMPTY_CREDENTIALS } from "./credentials";
 import { Navigation, ActiveTab } from "./components/Navigation";
 import * as Views from "./lazyViews";
@@ -45,9 +57,12 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("orders");
   const [activeStore, setActiveStore] = useState<string>("all");
   const [isSyncing, setIsSyncing] = useState(false);
+  // Live mode shows products and orders from the server; demo mode (?demo=1) keeps the mock data.
+  const [demo] = useState(() => isDemoMode());
 
   // Core Datasets
   const [packages, setPackages] = useState<ShipmentPackage[]>(() => {
+    if (!demo) return [];
     const saved = localStorage.getItem("pe360_packages");
     if (saved) {
       try {
@@ -58,6 +73,7 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
   });
 
   const [products, setProducts] = useState<ProductItem[]>(() => {
+    if (!demo) return [];
     const saved = localStorage.getItem("pe360_products");
     if (saved) {
       try {
@@ -209,12 +225,39 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
 
   // Sync state to local storage
   useEffect(() => {
-    localStorage.setItem("pe360_packages", JSON.stringify(packages));
-  }, [packages]);
+    if (demo) localStorage.setItem("pe360_packages", JSON.stringify(packages));
+  }, [demo, packages]);
 
   useEffect(() => {
-    localStorage.setItem("pe360_products", JSON.stringify(products));
-  }, [products]);
+    if (demo) localStorage.setItem("pe360_products", JSON.stringify(products));
+  }, [demo, products]);
+
+  // Live mode: load products and orders that the server pulled from the marketplaces.
+  const refreshCatalog = React.useCallback(async () => {
+    const [apiProducts, apiOrders] = await Promise.all([listProducts(), listOrders()]);
+    setProducts(apiProducts.map(toProductItem));
+    setPackages(apiOrders.map(toShipmentPackage));
+  }, []);
+
+  useEffect(() => {
+    if (!demo) refreshCatalog().catch(() => {});
+  }, [demo, refreshCatalog]);
+
+  const errorText = (err: unknown) => (err instanceof ApiError ? err.message : "İşlem başarısız oldu.");
+
+  // Live mode: pulls products and orders from every connected marketplace, then reloads the screens.
+  const runLiveSync = async () => {
+    setIsSyncing(true);
+    try {
+      const summaries = await syncAll();
+      await refreshCatalog();
+      alert(describeSync(summaries));
+    } catch (err) {
+      alert(errorText(err));
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   useEffect(() => {
     localStorage.setItem("pe360_questions", JSON.stringify(questions));
@@ -283,6 +326,10 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
 
   // Manual Sync trigger
   const handleManualSync = () => {
+    if (!demo) {
+      void runLiveSync();
+      return;
+    }
     setIsSyncing(true);
     setTimeout(() => {
       setIsSyncing(false);
@@ -429,6 +476,15 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
 
   // Update Inventory Stock
   const handleUpdateStock = (productId: string, newTotalStock: number) => {
+    if (!demo) {
+      setProductStock(productId, newTotalStock)
+        .then(async (results) => {
+          await refreshCatalog();
+          alert(describeStockPush(results));
+        })
+        .catch((err) => alert(errorText(err)));
+      return;
+    }
     setProducts((prev) =>
       prev.map((prod) => {
         if (prod.id === productId) {
@@ -462,6 +518,10 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
 
   // Cross-Channel Sale Simulation
   const handleSimulateChannelSale = (productId: string, channel: "trendyol" | "hepsiburada" | "n11") => {
+    if (!demo) {
+      alert("Satış simülasyonu yalnızca demo modunda çalışır. Gerçek satışlar senkronla pazaryerinden gelir.");
+      return;
+    }
     setProducts((prev) =>
       prev.map((prod) => {
         if (prod.id === productId) {
@@ -502,6 +562,10 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
 
   // Sync all channels
   const handleSyncAllChannels = () => {
+    if (!demo) {
+      void runLiveSync();
+      return;
+    }
     setProducts((prev) =>
       prev.map((p) => ({
         ...p,

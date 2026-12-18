@@ -67,6 +67,10 @@ export const marketplaceAccounts = pgTable(
     // Encrypted by #9; never store plaintext credentials here.
     encryptedCredentials: text("encrypted_credentials"),
     status: text("status").notNull().default("DISCONNECTED"),
+    // Catalog sync bookkeeping. The first order sync is a baseline and does not move stock.
+    lastProductSyncAt: timestamp("last_product_sync_at", { withTimezone: true }),
+    lastOrderSyncAt: timestamp("last_order_sync_at", { withTimezone: true }),
+    lastSyncError: text("last_sync_error"),
     createdAt: createdAt(),
   },
   (t) => [index("marketplace_accounts_tenant_idx").on(t.tenantId)],
@@ -107,6 +111,10 @@ export const productChannelListings = pgTable(
     stock: integer("stock").notNull().default(0),
     commissionRate: numeric("commission_rate", { precision: 5, scale: 2 }),
     lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+    // Channel identifiers filled by catalog sync; n11/Hepsiburada write by merchantSku.
+    externalId: text("external_id"),
+    merchantSku: text("merchant_sku"),
+    listPrice: money("list_price"),
   },
   (t) => [uniqueIndex("listings_product_marketplace_uq").on(t.productId, t.marketplace)],
 );

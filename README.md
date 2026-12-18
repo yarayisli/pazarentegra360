@@ -4,7 +4,7 @@
 
 Trendyol, Hepsiburada, N11 ve ikas satıcıları için e-ticaret işletim sistemi: sipariş yönetimi, katalog ve stok/fiyat eşitleme, iade, hakediş denetimi, müşteri soruları ve AI asistanı.
 
-> **Durum:** Erken geliştirme. Arayüz hazır, ancak ekranların çoğu henüz demo verisiyle çalışıyor ve pazaryeri entegrasyonları yazılıyor. Yol haritası için [milestone'lara](https://github.com/yarayisli/pazarentegra360/milestones) bakın.
+> **Durum:** MVP. Trendyol, n11 ve Hepsiburada hesapları API anahtarlarıyla bağlanır; ürünler ve siparişler tek panele çekilir, bir kanaldaki satış ana stoğu düşürüp diğer kanallara gönderilir. Ürün ve sipariş dışındaki ekranlar hâlâ demo verisiyle çalışır (`?demo=1` tüm ekranları demo verisiyle açar). Hepsiburada uç noktaları resmi dokümandan doğrulanamadı, bkz. [docs/pazaryerleri/hepsiburada.md](docs/pazaryerleri/hepsiburada.md). Yol haritası için [milestone'lara](https://github.com/yarayisli/pazarentegra360/milestones) bakın.
 
 ## Kurulum
 
@@ -19,6 +19,16 @@ npm run dev
 ```
 
 Uygulama http://localhost:3000 adresinde açılır. API ve arayüz aynı porttan sunulur. Giriş için PostgreSQL gerekir: `docker compose up -d && npm run db:migrate`, ardından arayüzde "Kayıt ol" ile hesap oluşturun (her kayıt kendi tenant'ını açar).
+
+### Pazaryeri bağlama
+
+1. `CREDENTIALS_ENCRYPTION_KEY` ayarlı olsun (aşağıdaki tablo), sunucuyu ve isteğe bağlı olarak worker'ı (`npm run worker`) başlatın.
+2. Arayüzde **Ayarlar → Pazaryeri API Anahtarları** bölümüne bilgileri girin ve bağlantıyı test edin. Test, pazaryerine tek bir salt okunur ürün isteği atar; hiçbir şey yazmaz.
+   - **Trendyol:** Satıcı ID, API Key, API Secret (satıcı paneli → Hesap Bilgilerim → Entegrasyon Bilgileri).
+   - **Hepsiburada:** Merchant ID ve servis anahtarı (satıcı paneli → Bilgilerim → Entegrasyon → Entegratör Bilgileri); varsa entegratör adı.
+   - **n11:** App Key ve App Secret (n11 satıcı paneli, API hesabı).
+3. Üst bardaki senkron butonu (veya `POST /api/sync`) ürünleri ve son 7 günün siparişlerini çeker. İlk senkron stoğu değiştirmez; sonraki senkronlarda yeni siparişler ana stoğu düşürür ve stok bütün bağlı kanallara gönderilir. Worker çalışıyorsa bu işlem 15 dakikada bir kendiliğinden yapılır.
+4. Stoğu 0'a çekmek ve büyük fiyat düşüşleri **Onay Kuyruğu**'nda onay bekler (ADR 0015).
 
 ### Ortam değişkenleri
 
@@ -56,10 +66,10 @@ Uygulama http://localhost:3000 adresinde açılır. API ve arayüz aynı porttan
 server/index.ts     Giriş noktası (Vite middleware / statik dosya + listen)
 server/app.ts       createApp(): Express uygulaması, router'ların bağlanması
 server/config.ts    Çalışma zamanı yapılandırması
-server/routes/      HTTP rotaları (health, auth, orders, webhooks, ai, integrations, marketplaceAccounts, jobs, pendingActions, audit)
+server/routes/      HTTP rotaları (health, auth, orders, webhooks, ai, integrations, marketplaceAccounts, catalog, jobs, pendingActions, audit)
 server/middleware/  requireAuth (#8), requestContext (requestId + log), validate (zod), errorHandler (#6)
-server/services/    İş mantığı (event store, mutabakat, AI)
-server/integrations/ Pazaryeri adaptörleri (trendyol, hepsiburada, n11, ikas)
+server/services/    İş mantığı (event store, mutabakat, AI, katalog senkronu)
+server/integrations/ Pazaryeri adaptörleri (trendyol, hepsiburada, n11; ikas henüz yok), testing/ altında sahte API'ler
 server/db/          Drizzle şeması, migration'lar, seed (#7)
 server/jobs/        pg-boss iş kuyruğu: iş tanımları, kayıt defteri, worker (#11)
 src/                React arayüzü
@@ -67,6 +77,8 @@ src/                React arayüzü
   data/mockData.ts  Demo verisi
   types.ts          Ortak tipler
 ```
+
+Katalog API'si (ADR 0019): `GET /api/products`, `GET /api/orders`, `PUT /api/products/:id/stock`, `PUT /api/products/:id/price`, `POST /api/marketplace-accounts/:id/sync`, `POST /api/sync`.
 
 Mimari kararlar [`docs/adr/`](docs/adr/) altında, pazaryeri bilgileri [`docs/pazaryerleri/`](docs/pazaryerleri/) altındadır.
 

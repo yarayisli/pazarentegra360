@@ -170,6 +170,8 @@ export interface MarketplaceCredentials {
   hepsiburada: {
     merchantId: string;
     serviceKey: string;
+    /** Sent as User-Agent; Hepsiburada assigns it with the integration (optional). */
+    integratorName?: string;
     isConnected: boolean;
     autoInvoice: boolean;
     testMode: boolean;

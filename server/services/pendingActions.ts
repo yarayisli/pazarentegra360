@@ -1,6 +1,6 @@
-import { and, desc, eq, gt, lte } from "drizzle-orm";
+import { and, desc, eq, gt, lte, or } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
-import { orderEvents, pendingActions, tenants } from "../db/schema";
+import { orderEvents, pendingActions, productChannelListings, products, tenants } from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
 import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
 import { evaluateAction, type OutboundAction } from "./safetyGuard";
@@ -9,7 +9,7 @@ import { evaluateAction, type OutboundAction } from "./safetyGuard";
 
 export const PENDING_ACTION_TTL_MS = 24 * 60 * 60 * 1000;
 
-export type AdapterResolver = (target: ActionTarget) => MarketplaceAdapter;
+export type AdapterResolver = (target: ActionTarget) => MarketplaceAdapter | Promise<MarketplaceAdapter>;
 export interface ActionTarget {
   tenantId: string;
   accountId: string | null;
@@ -58,7 +58,14 @@ const toView = (r: PendingActionRow): PendingActionView => ({
 async function execute(adapter: MarketplaceAdapter, action: OutboundAction): Promise<void> {
   switch (action.type) {
     case "UPDATE_STOCK_PRICE": {
-      const updates = action.updates.map(({ barcode, stock, price }) => ({ barcode, stock, price }));
+      const updates = action.updates.map(({ barcode, merchantSku, externalId, stock, price, listPrice }) => ({
+        barcode,
+        merchantSku,
+        externalId,
+        stock,
+        price,
+        listPrice,
+      }));
       await adapter.updateStockPrice(updates, { dryRun: true });
       await adapter.updateStockPrice(updates, { dryRun: false });
       return;
@@ -100,6 +107,34 @@ async function recordOrderEvent(db: AnyDb, row: PendingActionRow, outcome: strin
     .onConflictDoNothing();
 }
 
+// After a stock/price write reaches the marketplace, the stored channel listing reflects it, so
+// the next sync compares against what the channel now has (also for approved queue items).
+async function recordListingUpdates(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "UPDATE_STOCK_PRICE") return;
+  for (const u of action.updates) {
+    const match = u.merchantSku
+      ? or(eq(products.barcode, u.barcode), eq(productChannelListings.merchantSku, u.merchantSku))
+      : eq(products.barcode, u.barcode);
+    const listings = await db
+      .select({ id: productChannelListings.id })
+      .from(productChannelListings)
+      .innerJoin(products, eq(products.id, productChannelListings.productId))
+      .where(
+        and(
+          eq(productChannelListings.tenantId, row.tenantId),
+          eq(productChannelListings.marketplace, row.marketplace),
+          match,
+        ),
+      );
+    const set: Partial<typeof productChannelListings.$inferInsert> = { lastSyncAt: new Date() };
+    if (u.stock !== undefined) set.stock = u.stock;
+    if (u.price !== undefined) set.price = String(u.price);
+    for (const l of listings)
+      await db.update(productChannelListings).set(set).where(eq(productChannelListings.id, l.id));
+  }
+}
+
 async function runAndFinish(
   db: AnyDb,
   row: PendingActionRow,
@@ -108,7 +143,7 @@ async function runAndFinish(
 ): Promise<PendingActionRow> {
   const action = row.payload as OutboundAction;
   try {
-    const adapter = resolve({
+    const adapter = await resolve({
       tenantId: row.tenantId,
       accountId: row.accountId,
       marketplace: row.marketplace as MarketplaceCode,
@@ -119,6 +154,7 @@ async function runAndFinish(
       .set({ status: "EXECUTED", executedAt: new Date() })
       .where(eq(pendingActions.id, row.id))
       .returning();
+    await recordListingUpdates(db, row);
     await recordOrderEvent(db, row, "EXECUTED", userId);
     return done;
   } catch (err) {

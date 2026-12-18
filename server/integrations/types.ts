@@ -44,6 +44,8 @@ export interface WriteOptions {
 export interface WriteResult {
   dryRun: boolean;
   applied: boolean;
+  /** Marketplace batch/task ids for asynchronous writes (e.g. Trendyol batchRequestId, n11 task id). */
+  references?: string[];
 }
 
 export interface OrdersQuery extends PageRequest {
@@ -69,14 +71,22 @@ export interface MarketplaceOrder {
   totalPrice: number;
   lines: MarketplaceOrderLine[];
   createdAt: number;
+  grossAmount?: number;
+  customerFirstName?: string;
+  customerLastName?: string;
+  cargoProviderName?: string;
+  cargoTrackingNumber?: string;
 }
 
 export interface MarketplaceProduct {
   externalId: string;
+  /** May be empty on channels that do not expose barcodes (e.g. Hepsiburada listings). */
   barcode: string;
   merchantSku: string;
   title: string;
   price: number;
+  /** Strike-through price, when the channel has one. */
+  listPrice?: number;
   stock: number;
 }
 
@@ -108,8 +118,14 @@ export interface MarketplaceSettlement {
 
 export interface StockPriceUpdate {
   barcode: string;
+  /** Seller stock code; n11 and Hepsiburada identify listings by it. */
+  merchantSku?: string;
+  /** Channel listing id (e.g. Hepsiburada SKU), when known. */
+  externalId?: string;
   stock?: number;
   price?: number;
+  /** Strike-through price; adapters default it to `price`. */
+  listPrice?: number;
 }
 
 export interface OrderStatusUpdate {

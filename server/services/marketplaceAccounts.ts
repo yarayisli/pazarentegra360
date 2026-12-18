@@ -10,7 +10,7 @@ export type AccountConfig = Record<string, string | boolean>;
 export const MASK = "••••";
 
 // Identifier fields are shown as-is; every other string field is treated as a secret.
-const PUBLIC_FIELDS = new Set(["supplierId", "merchantId", "storeDomain", "storeName"]);
+const PUBLIC_FIELDS = new Set(["supplierId", "merchantId", "storeDomain", "storeName", "integratorName"]);
 
 // Fields that must be present for a connection test to pass.
 const REQUIRED_FIELDS: Record<Marketplace, string[]> = {
@@ -34,7 +34,7 @@ const ALLOWED_FIELDS: Record<Marketplace, string[]> = {
     "webhookActive",
     "storeName",
   ],
-  hepsiburada: ["merchantId", "serviceKey", "autoInvoice", "testMode", "storeName"],
+  hepsiburada: ["merchantId", "serviceKey", "integratorName", "autoInvoice", "testMode", "storeName"],
   n11: ["appKey", "appSecret", "autoInvoice", "testMode", "storeName"],
   ikas: ["storeDomain", "apiClientId", "apiClientSecret", "syncInventory", "syncOrders", "storeName"],
 };
@@ -149,16 +149,74 @@ export async function deleteAccount(db: AnyDb, tenantId: string, id: string): Pr
   return rows.length > 0;
 }
 
-// Placeholder connection test: validates required fields only (no marketplace request yet; see #14).
-export async function testAccount(db: AnyDb, tenantId: string, id: string) {
+export interface AccountWithConfig {
+  id: string;
+  marketplace: Marketplace;
+  storeName: string;
+  status: string;
+  /** Decrypted; never send this to the browser or a log. */
+  config: AccountConfig;
+}
+
+const withConfig = (row: Row): AccountWithConfig | null =>
+  isMarketplace(row.marketplace)
+    ? {
+        id: row.id,
+        marketplace: row.marketplace,
+        storeName: row.storeName,
+        status: row.status,
+        config: row.encryptedCredentials ? sanitizeConfig(row.marketplace, decryptJson(row.encryptedCredentials)) : {},
+      }
+    : null;
+
+/** Account with decrypted credentials, for building an adapter. */
+export async function getAccountWithConfig(db: AnyDb, tenantId: string, id: string) {
   const row = await findRow(db, tenantId, id);
-  if (!row || !isMarketplace(row.marketplace)) return null;
-  const config = row.encryptedCredentials ? sanitizeConfig(row.marketplace, decryptJson(row.encryptedCredentials)) : {};
-  const missing = missingFields(row.marketplace, config);
-  const status = missing.length === 0 ? "CONNECTED" : "DISCONNECTED";
+  return row ? withConfig(row) : null;
+}
+
+/** Every CONNECTED account (all tenants when `tenantId` is omitted), for scheduled sync. */
+export async function listConnectedAccounts(db: AnyDb, tenantId?: string) {
+  const rows = await db
+    .select()
+    .from(marketplaceAccounts)
+    .where(
+      tenantId
+        ? and(eq(marketplaceAccounts.status, "CONNECTED"), eq(marketplaceAccounts.tenantId, tenantId))
+        : eq(marketplaceAccounts.status, "CONNECTED"),
+    );
+  return rows.flatMap((r) => {
+    const a = withConfig(r);
+    return a ? [{ ...a, tenantId: r.tenantId }] : [];
+  });
+}
+
+export async function setAccountStatus(db: AnyDb, tenantId: string, id: string, status: string) {
   await db
     .update(marketplaceAccounts)
     .set({ status })
     .where(and(eq(marketplaceAccounts.id, id), eq(marketplaceAccounts.tenantId, tenantId)));
-  return { status, missing, marketplace: row.marketplace, config };
+}
+
+export type ConnectionCheck = (account: AccountWithConfig) => Promise<void>;
+
+/**
+ * Connection test: required fields first, then `check` (a real read on the marketplace,
+ * see routes/marketplaceAccounts). CONNECTED only when both pass.
+ */
+export async function testAccount(db: AnyDb, tenantId: string, id: string, check?: ConnectionCheck) {
+  const account = await getAccountWithConfig(db, tenantId, id);
+  if (!account) return null;
+  const missing = missingFields(account.marketplace, account.config);
+  let error: unknown;
+  if (missing.length === 0 && check) {
+    try {
+      await check(account);
+    } catch (err) {
+      error = err;
+    }
+  }
+  const status = missing.length === 0 && !error ? "CONNECTED" : missing.length ? "DISCONNECTED" : "ERROR";
+  await setAccountStatus(db, tenantId, id, status);
+  return { status, missing, error, marketplace: account.marketplace, config: account.config };
 }

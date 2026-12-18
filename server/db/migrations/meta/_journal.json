@@ -43,6 +43,13 @@
       "when": 1797617112687,
       "tag": "0005_catalog_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797619670568,
+      "tag": "0006_stock_push_tracking",
+      "breakpoints": true
     }
   ]
 }

@@ -182,6 +182,14 @@ export function createCatalogRouter(db: AnyDb, resolve: AdapterResolver) {
       if ("reason" in out) {
         if (out.reason === "NOT_FOUND") return fail(res, 404, "NOT_FOUND", "Ürün bulunamadı.");
         if (out.reason === "NOT_LISTED") return fail(res, 400, "NOT_LISTED", "Ürün bu pazaryerinde listelenmiyor.");
+        if (out.reason === "NOT_SUPPORTED") {
+          return fail(
+            res,
+            400,
+            "NOT_SUPPORTED",
+            "Bu pazaryerinde fiyat güncellemesi henüz açık değil; API belgesi doğrulanınca açılacak.",
+          );
+        }
         return fail(res, 400, "NOT_CONNECTED", "Bu pazaryeri için bağlı bir hesap yok.");
       }
       await recordAudit(db, req, {

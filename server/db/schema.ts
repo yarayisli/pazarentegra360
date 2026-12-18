@@ -89,6 +89,8 @@ export const products = pgTable(
     imageUrl: text("image_url"),
     totalStock: integer("total_stock").notNull().default(0),
     reservedStock: integer("reserved_stock").notNull().default(0),
+    // Master stock changed and not every channel has it yet; catalog sync retries until done.
+    stockPushDue: boolean("stock_push_due").notNull().default(false),
     buyingPrice: money("buying_price"),
     basePrice: money("base_price"),
     vatRate: integer("vat_rate"),
@@ -139,6 +141,8 @@ export const orders = pgTable(
     cargoTrackingNumber: text("cargo_tracking_number"),
     cargoBarcode: text("cargo_barcode"),
     fastDelivery: boolean("fast_delivery").notNull().default(false),
+    // True when catalog sync took this order's quantities from master stock (given back on cancel).
+    stockApplied: boolean("stock_applied").notNull().default(false),
     invoiceNumber: text("invoice_number"),
     shipmentAddress: jsonb("shipment_address"),
     invoiceAddress: jsonb("invoice_address"),

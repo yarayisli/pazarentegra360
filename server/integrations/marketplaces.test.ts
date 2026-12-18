@@ -269,6 +269,25 @@ describe("hepsiburada adapter", () => {
     expect((await a.fetchOrders({ to: order(1).createdAt })).items.map((o) => o.orderNumber)).toEqual(["ORD-1"]);
   });
 
+  it("keeps an order whole when its lines fall across OMS pages", async () => {
+    const fake = seeded();
+    fake.hepsiburada.orders = [
+      order(1, {
+        lines: [
+          { barcode: "", sku: "SKU-1", name: "Ürün 1", quantity: 1, price: 101 },
+          { barcode: "", sku: "SKU-2", name: "Ürün 2", quantity: 2, price: 50 },
+          { barcode: "", sku: "SKU-3", name: "Ürün 3", quantity: 1, price: 10 },
+        ],
+      }),
+    ];
+    const page = await hepsiburada(fake).fetchOrders({ pageSize: 2 });
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].lines.map((l) => l.merchantSku)).toEqual(["SKU-1", "SKU-2", "SKU-3"]);
+    expect(page.items[0].totalPrice).toBe(211);
+    expect(fake.requests.filter((r) => r.url.pathname.includes("/orders/")).length).toBe(2);
+  });
+
   it("uploads stock and price separately and returns both upload ids", async () => {
     const fake = seeded();
     const a = hepsiburada(fake);

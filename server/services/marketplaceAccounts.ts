@@ -127,15 +127,39 @@ async function findRow(db: AnyDb, tenantId: string, id: string): Promise<Row | u
   return row;
 }
 
+/** Fields that decide which store (and which environment) the account talks to. */
+const IDENTITY_FIELDS = [
+  "supplierId",
+  "apiKey",
+  "apiSecret",
+  "merchantId",
+  "serviceKey",
+  "appKey",
+  "appSecret",
+  "storeDomain",
+  "apiClientId",
+  "apiClientSecret",
+  "testMode",
+] as const;
+
 export async function updateAccount(db: AnyDb, tenantId: string, id: string, rawIncoming: unknown) {
   const row = await findRow(db, tenantId, id);
   if (!row) return null;
   const marketplace = row.marketplace as Marketplace;
   const existing = row.encryptedCredentials ? sanitizeConfig(marketplace, decryptJson(row.encryptedCredentials)) : {};
   const config = mergeConfig(existing, sanitizeConfig(marketplace, rawIncoming));
+  // New credentials may point at another store (or switch test/live): the account must be
+  // tested again, and its next sync starts fresh so older orders don't count as new sales.
+  const identityChanged = IDENTITY_FIELDS.some((k) => (existing[k] ?? null) !== (config[k] ?? null));
   const [updated] = await db
     .update(marketplaceAccounts)
-    .set({ storeName: storeNameOf(row.marketplace, config), encryptedCredentials: encryptJson(config) })
+    .set({
+      storeName: storeNameOf(row.marketplace, config),
+      encryptedCredentials: encryptJson(config),
+      ...(identityChanged
+        ? { status: "DISCONNECTED", lastOrderSyncAt: null, lastProductSyncAt: null, lastSyncError: null }
+        : {}),
+    })
     .where(and(eq(marketplaceAccounts.id, id), eq(marketplaceAccounts.tenantId, tenantId)))
     .returning();
   return toView(updated);

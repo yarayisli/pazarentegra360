@@ -60,6 +60,9 @@ const STATUS_MAP: Record<string, PackageStatus> = {
   Returned: "Returned",
 };
 
+/** Safety stop for order paging (50 rows per page). */
+const MAX_ORDER_PAGES = 200;
+
 export const mapHepsiburadaStatus = (status: string): PackageStatus => STATUS_MAP[status] ?? "Created";
 
 /** Offset cursor: the next offset as a string. */
@@ -102,18 +105,24 @@ export function createHepsiburadaAdapter(config: AdapterConfig, deps: AdapterDep
   }
 
   async function fetchOrders(query: OrdersQuery = {}): Promise<Page<MarketplaceOrder>> {
-    const offset = offsetOf(query.cursor);
+    // OMS returns one row per order line, so an order's lines can fall across two pages.
+    // All pages are read before grouping; the result is a single page.
     const limit = clamp(query.pageSize, 1, PAGE_MAX, 50);
-    const res = await oms.get(`orders/merchantid/${merchant}`, { query: { offset, limit } });
-    const body = asRecord(res);
-    const rows = (Array.isArray(res) ? res : asArray(body.items ?? body.data)).map(asRecord);
+    const rows: Record<string, unknown>[] = [];
+    let offset = offsetOf(query.cursor);
+    for (let i = 0; i < MAX_ORDER_PAGES; i++) {
+      const res = await oms.get(`orders/merchantid/${merchant}`, { query: { offset, limit } });
+      const body = asRecord(res);
+      const page = (Array.isArray(res) ? res : asArray(body.items ?? body.data)).map(asRecord);
+      rows.push(...page);
+      offset += page.length;
+      if (page.length === 0 || offset >= num(body.totalCount, offset)) break;
+    }
     let items = groupOrders(rows);
     if (query.status) items = items.filter((o) => o.status === query.status);
     if (query.from !== undefined) items = items.filter((o) => o.createdAt >= query.from!);
     if (query.to !== undefined) items = items.filter((o) => o.createdAt <= query.to!);
-    const total = num(body.totalCount, offset + rows.length);
-    const next = offset + rows.length;
-    return { items, nextCursor: rows.length > 0 && next < total ? String(next) : undefined };
+    return { items };
   }
 
   async function updateStockPrice(updates: StockPriceUpdate[], options: WriteOptions = {}): Promise<WriteResult> {

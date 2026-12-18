@@ -12,7 +12,7 @@ import {
 import { createMarketplaceRegistry } from "./integrations/adapters";
 import { createSyncMarketplacesJob } from "./jobs/syncMarketplaces";
 import { createAccountAdapterResolver, AccountNotFoundError } from "./services/accountAdapters";
-import { externalIdToNumber, setChannelPrice, syncAllAccounts } from "./services/catalogSync";
+import { externalIdToNumber, setChannelPrice, SUPERSEDED_NOTE, syncAllAccounts } from "./services/catalogSync";
 import { createTestApp } from "./testApp";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 }); // each test boots an embedded Postgres
@@ -122,10 +122,10 @@ describe("catalog sync over the API", () => {
     const res = await agent.post("/api/sync").send({});
     const ty = res.body.summaries.find((s: { marketplace: string }) => s.marketplace === "trendyol");
     expect(ty.orders).toMatchObject({ baseline: false, created: 1 });
-    expect(ty.stockPush.map((p: { outcome: string }) => p.outcome).sort()).toEqual([
-      "EXECUTED",
-      "EXECUTED",
-      "EXECUTED",
+    // Hepsiburada is read-only until its write endpoints are verified (ADR 0019).
+    expect(ty.stockPush.map((p: { marketplace: string; outcome: string }) => [p.marketplace, p.outcome])).toEqual([
+      ["trendyol", "EXECUTED"],
+      ["n11", "EXECUTED"],
     ]);
     const n11 = res.body.summaries.find((s: { marketplace: string }) => s.marketplace === "n11");
     expect(n11.orders.statusChanged).toBe(1);
@@ -133,7 +133,8 @@ describe("catalog sync over the API", () => {
     expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(7);
     expect(fake.trendyol.products[0].stock).toBe(7);
     expect(fake.n11.products[0].stock).toBe(7);
-    expect(fake.hepsiburada.products[0].stock).toBe(7);
+    expect(fake.hepsiburada.products[0].stock).toBe(10);
+    expect(fake.writes("hepsiburada")).toEqual([]);
     // Product 2 had no order, so it was not touched anywhere.
     expect(fake.trendyol.products[1].stock).toBe(20);
 
@@ -153,17 +154,22 @@ describe("catalog sync over the API", () => {
 
     const set = await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 4 });
     expect(set.status).toBe(200);
-    expect(set.body.results.map((r: { outcome: string }) => r.outcome)).toEqual(["EXECUTED", "EXECUTED", "EXECUTED"]);
+    expect(set.body.results.map((r: { outcome: string }) => r.outcome)).toEqual(["EXECUTED", "EXECUTED"]);
     expect(fake.n11.products[0].stock).toBe(4);
     expect(fake.writes("n11")[0].body).toMatchObject({ payload: { skus: [{ stockCode: "SKU-1", quantity: 4 }] } });
 
     const writesBefore = fake.requests.filter((r) => r.method !== "GET").length;
     const zero = await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 0 });
-    expect(zero.body.results.map((r: { outcome: string }) => r.outcome)).toEqual(["PENDING", "PENDING", "PENDING"]);
+    expect(zero.body.results.map((r: { outcome: string }) => r.outcome)).toEqual(["PENDING", "PENDING"]);
     expect(fake.requests.filter((r) => r.method !== "GET").length).toBe(writesBefore);
     expect(fake.trendyol.products[0].stock).toBe(4);
     const pending = (await agent.get("/api/pending-actions")).body;
-    expect(pending.actions.filter((a: { status: string }) => a.status === "PENDING")).toHaveLength(3);
+    expect(pending.actions.filter((a: { status: string }) => a.status === "PENDING")).toHaveLength(2);
+    // Setting 0 again does not queue a second, identical wait.
+    await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 0 });
+    expect(
+      (await agent.get("/api/pending-actions")).body.actions.filter((a: { status: string }) => a.status === "PENDING"),
+    ).toHaveLength(2);
 
     // Approving one sends it to that marketplace.
     const tyAction = zero.body.results.find((r: { marketplace: string }) => r.marketplace === "trendyol").actionId;
@@ -171,16 +177,21 @@ describe("catalog sync over the API", () => {
     expect(approved.status).toBe(200);
     expect(fake.trendyol.products[0].stock).toBe(0);
 
-    // Back to 4: only Trendyol (now at 0 after approval) needs a write; the others already hold 4.
+    // Back to 4: only Trendyol (now at 0 after approval) needs a write; n11 still holds 4.
     const same = await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 4 });
     expect(
       same.body.results.map((r: { marketplace: string; outcome: string }) => [r.marketplace, r.outcome]).sort(),
     ).toEqual([
-      ["hepsiburada", "UP_TO_DATE"],
       ["n11", "UP_TO_DATE"],
       ["trendyol", "EXECUTED"],
     ]);
     expect(fake.trendyol.products[0].stock).toBe(4);
+    // n11's old wait for 0 is closed, so approving it later can't put back the stale value.
+    const n11Wait = zero.body.results.find((r: { marketplace: string }) => r.marketplace === "n11").actionId;
+    const closed = (await agent.get("/api/pending-actions")).body.actions.find((a: { id: string }) => a.id === n11Wait);
+    expect(closed).toMatchObject({ status: "EXPIRED", error: SUPERSEDED_NOTE });
+    expect((await agent.post(`/api/pending-actions/${n11Wait}/approve`)).status).toBe(409);
+    expect(fake.n11.products[0].stock).toBe(4);
   });
 
   it("changes a channel price; a big drop waits for approval", async () => {
@@ -285,6 +296,102 @@ describe("catalog sync over the API", () => {
     const [{ tenantId }] = await t.db.select({ tenantId: marketplaceAccounts.tenantId }).from(marketplaceAccounts);
     const out = await setChannelPrice(t.db, { tenantId, userId: null }, p2.id, "trendyol", 50, resolve);
     expect(out).toEqual({ ok: false, reason: "NOT_CONNECTED" });
+  });
+});
+
+describe("catalog sync edge cases", () => {
+  it("keeps variants that share a stock code as separate products", async () => {
+    fake.trendyol.products.push(product(5, { sku: "SKU-1" })); // another size of product 1
+    const agent = await t.signUp();
+    await connect(agent, "trendyol");
+    await agent.post("/api/sync").send({ scope: "products" });
+    const p1 = await productByBarcode(agent, product(1).barcode);
+    const p5 = await productByBarcode(agent, product(5).barcode);
+    expect(p5.id).not.toBe(p1.id);
+    expect(p1.channels.trendyol.stock).toBe(10);
+    expect(p5.channels.trendyol.stock).toBe(50);
+  });
+
+  it("links a Hepsiburada listing whose stock code is another product's barcode", async () => {
+    fake.hepsiburada.products = [product(9, { sku: product(1).barcode })];
+    const agent = await t.signUp();
+    await connect(agent, "trendyol");
+    await connect(agent, "hepsiburada");
+    const res = await agent.post("/api/sync").send({ scope: "products" });
+    expect(res.body.summaries.every((s: { error?: string }) => !s.error)).toBe(true);
+    const p1 = await productByBarcode(agent, product(1).barcode);
+    expect(p1.channels.hepsiburada).toMatchObject({ stock: 90 });
+    expect((await agent.get("/api/products")).body.products).toHaveLength(2);
+  });
+
+  it("gives stock back when an order is cancelled and pushes it", async () => {
+    const agent = await t.signUp();
+    await connect(agent, "trendyol");
+    await connect(agent, "n11");
+    await agent.post("/api/sync").send({});
+    fake.trendyol.orders.push(order(9, { createdAt: Date.now() - 60_000, lines: [line(1, 3)] }));
+    await agent.post("/api/sync").send({});
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(7);
+
+    fake.trendyol.orders.find((o) => o.number === "ORD-9")!.status = "Cancelled";
+    await agent.post("/api/sync").send({});
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(10);
+    expect(fake.n11.products[0].stock).toBe(10);
+    // Another sync doesn't give it back twice.
+    await agent.post("/api/sync").send({});
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(10);
+  });
+
+  it("does not give stock back for a cancelled order that never took any (first sync)", async () => {
+    const agent = await t.signUp();
+    await connect(agent, "trendyol");
+    await agent.post("/api/sync").send({});
+    fake.trendyol.orders[0].status = "Cancelled";
+    await agent.post("/api/sync").send({});
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(10);
+  });
+
+  it("retries a stock push that failed on an earlier sync", async () => {
+    const agent = await t.signUp();
+    const ids = { trendyol: await connect(agent, "trendyol"), n11: await connect(agent, "n11") };
+    await agent.post("/api/sync").send({});
+    fake.trendyol.orders.push(order(9, { createdAt: Date.now() - 60_000, lines: [line(1, 3)] }));
+    fake.failures.n11 = 500;
+    const first = await agent.post(`/api/marketplace-accounts/${ids.trendyol}/sync`).send({ scope: "orders" });
+    expect(first.body.summary.stockPush.find((p: { marketplace: string }) => p.marketplace === "n11").outcome).toBe(
+      "FAILED",
+    );
+    expect(fake.n11.products[0].stock).toBe(10);
+
+    delete fake.failures.n11;
+    const retry = await agent.post(`/api/marketplace-accounts/${ids.trendyol}/sync`).send({ scope: "orders" });
+    expect(retry.body.summary.orders.created).toBe(0);
+    expect(fake.n11.products[0].stock).toBe(7);
+  });
+
+  it("starts over when an account's credentials change", async () => {
+    const agent = await t.signUp();
+    const id = await connect(agent, "trendyol");
+    await agent.post("/api/sync").send({});
+    const renamed = await agent.put(`/api/marketplace-accounts/${id}`).send({ config: { storeName: "Mağazam" } });
+    expect(renamed.body.account.status).toBe("CONNECTED");
+
+    const moved = await agent.put(`/api/marketplace-accounts/${id}`).send({ config: { supplierId: "999" } });
+    expect(moved.body.account.status).toBe("DISCONNECTED");
+    const [row] = await t.db.select().from(marketplaceAccounts).where(eq(marketplaceAccounts.id, id));
+    expect(row.lastOrderSyncAt).toBeNull();
+  });
+
+  it("keeps Hepsiburada prices read-only until its endpoints are verified", async () => {
+    const agent = await t.signUp();
+    await connect(agent, "hepsiburada");
+    await agent.post("/api/sync").send({ scope: "products" });
+    // Hepsiburada listings carry no barcode, so the stock code stands in for it.
+    const p1 = await productByBarcode(agent, product(1).sku);
+    const res = await agent.put(`/api/products/${p1.id}/price`).send({ marketplace: "hepsiburada", price: 90 });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("NOT_SUPPORTED");
+    expect(fake.writes("hepsiburada")).toEqual([]);
   });
 });
 

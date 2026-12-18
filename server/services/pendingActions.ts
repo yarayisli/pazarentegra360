@@ -1,5 +1,6 @@
-import { and, desc, eq, gt, lte, or } from "drizzle-orm";
+import { and, desc, eq, gt, lte } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
+import { logger } from "../logger";
 import { orderEvents, pendingActions, productChannelListings, products, tenants } from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
 import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
@@ -109,24 +110,25 @@ async function recordOrderEvent(db: AnyDb, row: PendingActionRow, outcome: strin
 
 // After a stock/price write reaches the marketplace, the stored channel listing reflects it, so
 // the next sync compares against what the channel now has (also for approved queue items).
+// Listings are matched by barcode; the stock code is used only when no listing has that barcode,
+// because variants often share a stock code.
 async function recordListingUpdates(db: AnyDb, row: PendingActionRow) {
   const action = row.payload as OutboundAction;
   if (action.type !== "UPDATE_STOCK_PRICE") return;
   for (const u of action.updates) {
-    const match = u.merchantSku
-      ? or(eq(products.barcode, u.barcode), eq(productChannelListings.merchantSku, u.merchantSku))
-      : eq(products.barcode, u.barcode);
-    const listings = await db
-      .select({ id: productChannelListings.id })
-      .from(productChannelListings)
-      .innerJoin(products, eq(products.id, productChannelListings.productId))
-      .where(
-        and(
-          eq(productChannelListings.tenantId, row.tenantId),
-          eq(productChannelListings.marketplace, row.marketplace),
-          match,
-        ),
-      );
+    const scope = and(
+      eq(productChannelListings.tenantId, row.tenantId),
+      eq(productChannelListings.marketplace, row.marketplace),
+    );
+    const select = () =>
+      db
+        .select({ id: productChannelListings.id })
+        .from(productChannelListings)
+        .innerJoin(products, eq(products.id, productChannelListings.productId));
+    let listings = u.barcode ? await select().where(and(scope, eq(products.barcode, u.barcode))) : [];
+    if (listings.length === 0 && u.merchantSku) {
+      listings = await select().where(and(scope, eq(productChannelListings.merchantSku, u.merchantSku)));
+    }
     const set: Partial<typeof productChannelListings.$inferInsert> = { lastSyncAt: new Date() };
     if (u.stock !== undefined) set.stock = u.stock;
     if (u.price !== undefined) set.price = String(u.price);
@@ -154,8 +156,13 @@ async function runAndFinish(
       .set({ status: "EXECUTED", executedAt: new Date() })
       .where(eq(pendingActions.id, row.id))
       .returning();
-    await recordListingUpdates(db, row);
-    await recordOrderEvent(db, row, "EXECUTED", userId);
+    // The marketplace already applied the write: a local bookkeeping error must not turn it into FAILED.
+    try {
+      await recordListingUpdates(db, row);
+      await recordOrderEvent(db, row, "EXECUTED", userId);
+    } catch (err) {
+      logger.error({ err, pendingActionId: row.id }, "bookkeeping after an executed action failed");
+    }
     return done;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

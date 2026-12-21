@@ -22,6 +22,13 @@ Aynı ders zaten varsa yenisini ekleme; mevcut maddeye PR numarasını ekle.
 
 ## Pazaryeri entegrasyonu
 
+- **Varyantlar aynı stok kodunu paylaşabilir** (#85): Ürün eşleştirmesi barkod bulunamayınca stok koduna düştü; aynı modelin bedenleri tek ürüne yazıldı. Barkodu olan kalemi yalnızca barkodla eşleştir; stok koduna yalnızca barkodu olmayan kanalda (Hepsiburada) bak.
+- **Kanala stok gönderimi yeniden denenebilir olmalı** (#85): Gönderim yalnızca bu çalışmada gelen yeni siparişlerden hesaplandı; hata olunca bir daha denenmedi. Ana stoğu değişen ürünü işaretle (`stock_push_due`), işareti ancak tüm kanallar aldıktan sonra kaldır.
+- **Onay bekleyen stok eski değeri geri yazmasın** (#85): Sıfır stok onayı beklerken stok yenilendi, sonra eski onay 0'ı gönderebiliyordu. Aynı kayıt için daha yeni bir değer gelince eski bekleyeni kapat (EXPIRED); sıfır güncellemelerini diğerlerinden ayrı gönder.
+- **İptal stoğu geri vermeli** (#85): İptal edilen siparişin düştüğü stok geri eklenmedi. Siparişin stok düşüp düşmediğini sakla (`stock_applied`) ve yalnızca düştüyse geri ver.
+- **Stok azaltımı tek SQL ifadesiyle** (#85): Oku-yaz ayrı yapılınca eş zamanlı iki senkron bir satışı kaybetti. `GREATEST(0, total_stock - n)` ile tek ifadede yaz.
+- **Kimlik bilgisi değişince hesap baştan test edilir** (#85): Satıcı ID'si değişen hesap bağlı kaldı ve başka mağazanın siparişleri yeni satış sayıldı. Kimlik alanı değişince durumu DISCONNECTED yap, senkron geçmişini sıfırla.
+
 ## Diğer
 
 - **Yeni bağımlılık = ADR** (#37): CI/CodeQL'i geçmek için bile olsa yeni npm paketi ADR'siz eklendi. Paket eklemeden önce docs/adr/ altına kısa bir ADR yaz ve aynı PR'a koy.

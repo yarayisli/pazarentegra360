@@ -12,7 +12,12 @@ import { createMarketplaceAccountsRouter } from "./routes/marketplaceAccounts";
 import { createJobsRouter } from "./routes/jobs";
 import { createAuditRouter } from "./routes/audit";
 import { createPendingActionsRouter } from "./routes/pendingActions";
+import { createCatalogRouter } from "./routes/catalog";
+import { createQuestionsRouter } from "./routes/questions";
 import type { AdapterResolver } from "./services/pendingActions";
+import { createAccountAdapterResolver } from "./services/accountAdapters";
+import { createMarketplaceRegistry } from "./integrations/adapters";
+import type { AdapterDeps } from "./integrations/common";
 import { apiNotFound, errorHandler } from "./middleware/errorHandler";
 import { requestContext } from "./middleware/requestContext";
 
@@ -22,12 +27,17 @@ export function createApp({
   boss,
   ai,
   resolveAdapter,
+  marketplaceDeps,
 }: {
   db: AnyDb;
   boss?: PgBoss;
   ai?: AiRouterOptions;
   resolveAdapter?: AdapterResolver;
+  /** HTTP injection for marketplace adapters (tests pass a fake `fetch`). */
+  marketplaceDeps?: AdapterDeps;
 }) {
+  // Real adapters built from each account's encrypted credentials.
+  const resolve = resolveAdapter ?? createAccountAdapterResolver(db, createMarketplaceRegistry(marketplaceDeps));
   const app = express();
   // Express 5 defaults to the "simple" query parser; keep Express 4 behaviour (a[]=x → array).
   app.set("query parser", "extended");
@@ -43,9 +53,11 @@ export function createApp({
   app.use(createWebhooksRouter(db));
   app.use(createAiRouter(db, ai));
   app.use(createIntegrationsRouter());
-  app.use(createMarketplaceAccountsRouter(db));
+  app.use(createMarketplaceAccountsRouter(db, resolve));
+  app.use(createCatalogRouter(db, resolve));
+  app.use(createQuestionsRouter(db, resolve, { getClient: ai?.getClient }));
   app.use(createJobsRouter(boss));
-  app.use(createPendingActionsRouter(db, resolveAdapter));
+  app.use(createPendingActionsRouter(db, resolve));
   app.use(createAuditRouter(db));
 
   app.use("/api", apiNotFound);

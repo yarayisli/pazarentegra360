@@ -34,6 +34,10 @@ Hesapta `testMode: true` SIT adreslerini seçer.
 | Fiyat yükleme | `POST listings/merchantid/{merchantId}/price-uploads`   | Gövde `[{ hepsiburadaSku?, merchantSku, price }]`, yanıt `{ id }`.                                                                       |
 | Siparişler    | `GET orders/merchantid/{merchantId}?offset&limit` (OMS) | Satır (kalem) bazlı döner; adaptör sipariş numarasına göre gruplar. Durum ve tarih filtresi istemci tarafında.                           |
 
+## Sipariş işlemleri, iadeler ve hakediş (ADR 0021)
+
+2026-12-29'da yeniden arandı: resmi belge yine doğrulanamadı, bulunan kaynaklar üçüncü taraf entegratör sayfaları. Bu yüzden Hepsiburada için sipariş statüsü, kargo, fatura, iptal, iade ve hakediş işlemleri adaptörde `NotSupportedError` atar ve panelde "Hepsiburada panelinden yapın" notu gösterilir. Resmi belge (developers.hepsiburada.com) erişilebilir olunca ayrı bir işte eklenmeli.
+
 ## Durum eşlemesi
 
 | Hepsiburada                                                         | PackageStatus |

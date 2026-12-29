@@ -15,15 +15,15 @@ Doğrulanan resmi belgeler (2026-12-29) ve kapsam `docs/pazaryerleri/trendyol.md
 - **Adaptör sözleşmesi:** `MarketplaceAdapter` dört yeni metotla genişler: `changeCargoProvider`, `sendInvoiceLink`, `cancelOrderLines`, `approveClaim`. `updateOrderStatus`, `fetchClaims` ve `fetchSettlements` gerçek uygulamalarla doldurulur. Desteklemeyen adaptör `NotSupportedError` atar ve sözleşme testi bunu doğrular. Sipariş satırları pazaryerinin satır kimliğini (`lineId`) ve varsa komisyon oranını taşır.
 - **Destek tablosu:**
 
-  | İşlem | Trendyol | n11 | Hepsiburada |
-  | --- | --- | --- | --- |
-  | Hazırlanıyor bildirimi | Var (`Picking`) | Var (`Picking`) | Yok |
-  | Faturalandı bildirimi | Var (`Invoiced`, fatura no) | Yok | Yok |
-  | Fatura linki | Var | Var (SOAP) | Yok |
-  | Kargo firması değiştirme | Var (Trendyol anlaşmalı kodlar) | Yok | Yok |
-  | Ürün iptali (tedarik edilemedi) | Var | Yok (n11 yalnız iptale izin vermiyor, paket bölme ile birlikte istiyor) | Yok |
-  | İade listesi ve onayı | Var | Var (SOAP) | Yok |
-  | Hakediş / komisyon / kargo kesintisi | Var (cari hesap ekstresi, kargo faturası kalemleri) | Yalnızca sipariş satırındaki oranlar | Yok |
+  | İşlem                                | Trendyol                                            | n11                                                                     | Hepsiburada |
+  | ------------------------------------ | --------------------------------------------------- | ----------------------------------------------------------------------- | ----------- |
+  | Hazırlanıyor bildirimi               | Var (`Picking`)                                     | Var (`Picking`)                                                         | Yok         |
+  | Faturalandı bildirimi                | Var (`Invoiced`, fatura no)                         | Yok                                                                     | Yok         |
+  | Fatura linki                         | Var                                                 | Var (SOAP)                                                              | Yok         |
+  | Kargo firması değiştirme             | Var (Trendyol anlaşmalı kodlar)                     | Yok                                                                     | Yok         |
+  | Ürün iptali (tedarik edilemedi)      | Var                                                 | Yok (n11 yalnız iptale izin vermiyor, paket bölme ile birlikte istiyor) | Yok         |
+  | İade listesi ve onayı                | Var                                                 | Var (SOAP)                                                              | Yok         |
+  | Hakediş / komisyon / kargo kesintisi | Var (cari hesap ekstresi, kargo faturası kalemleri) | Yalnızca sipariş satırındaki oranlar                                    | Yok         |
 
 - **Güvenlik freni (ADR 0015):** Her yazma `submitAction` ile gider. Hazırlanıyor/Faturalandı bildirimi ve kargo firması değişikliği izinli (`ALLOW`); fatura linki (müşteriye ulaşan belge), ürün iptali ve iade onayı (para iadesi) her zaman onay ister (`REQUIRE_APPROVAL`). Kullanıcı ilk tıklamada işlemi kuyruğa koyar, ikinci adımda onaylar.
 - **Stok:** İptal edilen paket bir sonraki senkronda `Cancelled` görünür ve mevcut kural (ADR 0019) stoğu geri ekler; kısmi iptalde Trendyol yeni bir paket açar ve kalan satırlar yeniden stoktan düşer. İade onayında satıcı "stoğa ekle" seçerse onaylanan adetler ana stoğa eklenir ve stok bir sonraki senkronda kanallara gider. Stok bir iade için yalnızca bir kez eklenir (`restocked_at`).

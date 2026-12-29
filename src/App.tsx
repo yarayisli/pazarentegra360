@@ -15,6 +15,9 @@ import { ApiError } from "./api/client";
 import { approvePendingAction } from "./api/pendingActions";
 import { draftQuestionAnswer, listQuestions, submitQuestionAnswer, toCustomerQuestion } from "./api/questions";
 import { SuggestionsPanel } from "./components/SuggestionsPanel";
+import { DeductionAuditView } from "./components/DeductionAuditView";
+import { LiveReturnsView } from "./components/LiveReturnsView";
+import { OrderOperationsPanel } from "./components/OrderOperationsPanel";
 import { isDemoMode } from "./demoMode";
 import { clearLegacyCredentials, EMPTY_CREDENTIALS } from "./credentials";
 import { Navigation, ActiveTab } from "./components/Navigation";
@@ -808,7 +811,8 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
             />
           )}
 
-          {activeTab === "settlement" && (
+          {activeTab === "settlement" && !demo && <DeductionAuditView />}
+          {activeTab === "settlement" && demo && (
             <Views.SettlementAuditView records={settlementAudits} onUpdateRecord={handleUpdateSettlementRecord} />
           )}
 
@@ -819,7 +823,8 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
             />
           )}
 
-          {activeTab === "returns" && (
+          {activeTab === "returns" && !demo && <LiveReturnsView />}
+          {activeTab === "returns" && demo && (
             <Views.ReturnsManagementView
               returns={returns}
               products={products}
@@ -907,6 +912,18 @@ export default function App({ onLogout }: { onLogout?: () => void }) {
             onUpdateStatus={handleUpdateStatus}
             onPrintLabel={(p) => setPrintingPackage(p)}
             onSplitPackage={handleSplitPackage}
+            liveActions={
+              demo ? undefined : (
+                <OrderOperationsPanel
+                  pkg={inspectingPackage}
+                  onChanged={() => {
+                    void refreshCatalog()
+                      .then(() => setInspectingPackage(null))
+                      .catch(() => {});
+                  }}
+                />
+              )
+            }
           />
         )}
 

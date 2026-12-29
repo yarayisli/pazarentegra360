@@ -135,11 +135,14 @@ export function createCatalogRouter(db: AnyDb, resolve: AdapterResolver) {
           totalPrice: n(o.totalPrice),
           cargoProviderName: o.cargoProviderName,
           cargoTrackingNumber: o.cargoTrackingNumber,
+          invoiceNumber: o.invoiceNumber,
+          invoiceLink: o.invoiceLink,
           orderDate: o.orderDate.getTime(),
           lines: lines
             .filter((l) => l.orderId === o.id)
             .map((l) => ({
               id: l.id,
+              lineId: l.lineId === null ? null : String(l.lineId),
               productName: l.productName,
               barcode: l.barcode,
               merchantSku: l.merchantSku,

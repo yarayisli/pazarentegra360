@@ -31,6 +31,8 @@ export interface ApiProduct {
 
 export interface ApiOrderLine {
   id: string;
+  /** The marketplace's own line id, needed for status notices and cancellations. */
+  lineId?: string | null;
   productName: string;
   barcode: string | null;
   merchantSku: string | null;
@@ -51,6 +53,8 @@ export interface ApiOrder {
   totalPrice: number | null;
   cargoProviderName: string | null;
   cargoTrackingNumber: string | null;
+  invoiceNumber?: string | null;
+  invoiceLink?: string | null;
   orderDate: number;
   lines: ApiOrderLine[];
 }
@@ -126,6 +130,9 @@ export function toShipmentPackage(o: ApiOrder): ShipmentPackage {
   const total = o.totalPrice ?? 0;
   return {
     id: o.externalId,
+    liveId: o.id,
+    invoiceNumber: o.invoiceNumber ?? undefined,
+    invoiceLink: o.invoiceLink ?? undefined,
     orderNumber: o.orderNumber,
     marketplace: MARKETPLACES.includes(o.marketplace as MarketplaceType)
       ? (o.marketplace as MarketplaceType)
@@ -149,6 +156,7 @@ export function toShipmentPackage(o: ApiOrder): ShipmentPackage {
     lines: o.lines.map((l, i) => ({
       id: l.id,
       lineId: i + 1,
+      marketplaceLineId: l.lineId ?? undefined,
       productName: l.productName,
       barcode: l.barcode ?? "",
       merchantSku: l.merchantSku ?? "",

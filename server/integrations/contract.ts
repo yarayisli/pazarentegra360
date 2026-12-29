@@ -14,7 +14,7 @@ export function runAdapterContractTests(name: string, factory: () => Marketplace
       for (const m of a.capabilities) expect(ADAPTER_METHODS).toContain(m);
     });
 
-    it("implements all eight methods", () => {
+    it("implements every adapter method", () => {
       const a = factory();
       for (const m of ADAPTER_METHODS) expect(typeof a[m]).toBe("function");
     });
@@ -30,6 +30,12 @@ export function runAdapterContractTests(name: string, factory: () => Marketplace
         answerQuestion: () => a.answerQuestion({ externalId: "x", answer: "x" }, { dryRun: true }),
         fetchClaims: () => a.fetchClaims(),
         fetchSettlements: () => a.fetchSettlements(),
+        changeCargoProvider: () => a.changeCargoProvider({ externalId: "x", cargoProvider: "x" }, { dryRun: true }),
+        sendInvoiceLink: () =>
+          a.sendInvoiceLink({ externalId: "x", orderNumber: "x", url: "https://x.test/f.pdf" }, { dryRun: true }),
+        cancelOrderLines: () =>
+          a.cancelOrderLines({ externalId: "x", lines: [], reason: "OUT_OF_STOCK" }, { dryRun: true }),
+        approveClaim: () => a.approveClaim({ externalId: "x", lineIds: [] }, { dryRun: true }),
       } as const;
       for (const m of ADAPTER_METHODS) {
         if (a.capabilities.has(m)) await expect(calls[m]()).resolves.toBeDefined();

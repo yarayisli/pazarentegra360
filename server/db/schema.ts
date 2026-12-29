@@ -144,6 +144,10 @@ export const orders = pgTable(
     // True when catalog sync took this order's quantities from master stock (given back on cancel).
     stockApplied: boolean("stock_applied").notNull().default(false),
     invoiceNumber: text("invoice_number"),
+    // Invoice link the seller sent through the panel (ADR 0021).
+    invoiceLink: text("invoice_link"),
+    // The account the order came from; null for orders stored before ADR 0021.
+    accountId: uuid("account_id").references(() => marketplaceAccounts.id, { onDelete: "set null" }),
     shipmentAddress: jsonb("shipment_address"),
     invoiceAddress: jsonb("invoice_address"),
     orderDate: timestamp("order_date", { withTimezone: true }).notNull(),
@@ -169,6 +173,8 @@ export const orderLines = pgTable("order_lines", {
   quantity: integer("quantity").notNull(),
   price: money("price").notNull(),
   vatBaseAmount: money("vat_base_amount"),
+  // Percent, when the order API gives it (n11: effective rate after campaign discount).
+  commissionRate: numeric("commission_rate", { precision: 6, scale: 2 }),
   currencyCode: text("currency_code").notNull().default("TRY"),
   imageUrl: text("image_url"),
 });
@@ -270,6 +276,82 @@ export const marketplaceQuestions = pgTable(
     uniqueIndex("questions_account_external_uq").on(t.accountId, t.externalId),
     index("questions_tenant_status_idx").on(t.tenantId, t.status, t.askedAt),
   ],
+);
+
+// Returns (claims) read from the marketplaces (ADR 0021). Approving one refunds the customer, so it
+// always waits for a human; the seller chooses whether the approved items go back into stock.
+export const marketplaceClaims = pgTable(
+  "marketplace_claims",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => marketplaceAccounts.id, { onDelete: "cascade" }),
+    marketplace: text("marketplace").notNull(),
+    externalId: text("external_id").notNull(),
+    orderNumber: text("order_number").notNull(),
+    status: text("status").notNull(), // WAITING | ACCEPTED | REJECTED | CANCELLED | OTHER
+    rawStatus: text("raw_status").notNull(),
+    reason: text("reason"),
+    // MarketplaceClaimLine[] (no customer data).
+    lines: jsonb("lines").notNull(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+    pendingActionId: uuid("pending_action_id").references(() => pendingActions.id, { onDelete: "set null" }),
+    // Set once the approved items were added back to master stock; never twice.
+    restockedAt: timestamp("restocked_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("claims_account_external_uq").on(t.accountId, t.externalId),
+    index("claims_tenant_status_idx").on(t.tenantId, t.status, t.claimedAt),
+  ],
+);
+
+// Money the marketplace paid or charged, as its statement shows it (ADR 0021). Read only.
+export const settlementEntries = pgTable(
+  "settlement_entries",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => marketplaceAccounts.id, { onDelete: "cascade" }),
+    marketplace: text("marketplace").notNull(),
+    externalId: text("external_id").notNull(),
+    kind: text("kind").notNull(), // SettlementKind
+    rawType: text("raw_type").notNull(),
+    orderNumber: text("order_number"),
+    packageExternalId: text("package_external_id"),
+    barcode: text("barcode"),
+    description: text("description"),
+    amount: money("amount").notNull(), // signed: + to the seller, - charged
+    commissionRate: numeric("commission_rate", { precision: 6, scale: 2 }),
+    commissionAmount: money("commission_amount"),
+    sellerRevenue: money("seller_revenue"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("settlements_account_kind_external_uq").on(t.accountId, t.kind, t.externalId),
+    index("settlements_tenant_order_idx").on(t.tenantId, t.orderNumber),
+  ],
+);
+
+// What the seller agreed with each marketplace, to flag deductions above it (ADR 0021).
+export const deductionExpectations = pgTable(
+  "deduction_expectations",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    marketplace: text("marketplace").notNull(),
+    commissionRate: numeric("commission_rate", { precision: 6, scale: 2 }),
+    cargoFee: money("cargo_fee"),
+    tolerance: money("tolerance").notNull().default("1"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("expectations_tenant_marketplace_uq").on(t.tenantId, t.marketplace)],
 );
 
 // Who changed what, per tenant (ADR 0016). Never holds secret values.

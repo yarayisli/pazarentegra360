@@ -23,6 +23,46 @@ export interface FakeOrderLine {
   name: string;
   quantity: number;
   price: number;
+  /** n11 only: commissionRate / sellerCampaignCommissionRate on the line. */
+  commissionRate?: number;
+  campaignCommissionRate?: number;
+}
+
+/** Line id the fakes give the `index`th line of an order (Trendyol lineId, n11 orderLineId). */
+export const fakeLineId = (orderId: string, index: number) => Number(orderId) * 10 + index + 1;
+
+export interface FakeClaim {
+  id: string;
+  orderNumber: string;
+  /** Trendyol claim item status (e.g. "WaitingInAction") or n11 claim status (e.g. "REQUESTED"). */
+  status: string;
+  createdAt: number;
+  reason: string;
+  /** One item per returned unit. */
+  items: { id: string; barcode: string; sku: string; name: string; productId?: string }[];
+}
+
+export interface FakeSettlement {
+  id: string;
+  transactionType: string;
+  orderNumber?: string;
+  barcode?: string;
+  shipmentPackageId?: number;
+  description?: string;
+  debt: number;
+  credit: number;
+  commissionRate?: number;
+  commissionAmount?: number;
+  sellerRevenue?: number;
+  transactionDate: number;
+}
+
+export interface FakeCargoItem {
+  parcelUniqueId: number;
+  orderNumber: string;
+  amount: number;
+  desi: number;
+  shipmentPackageType: string;
 }
 
 export interface FakeOrder {
@@ -34,6 +74,7 @@ export interface FakeOrder {
   createdAt: number;
   customer: string;
   lines: FakeOrderLine[];
+  cargoProvider?: string;
 }
 
 export interface FakeQuestion {
@@ -54,6 +95,15 @@ export interface FakeStore {
   products: FakeProduct[];
   orders: FakeOrder[];
   questions: FakeQuestion[];
+  claims: FakeClaim[];
+  /** Trendyol settlements rows. */
+  settlements: FakeSettlement[];
+  /** Trendyol otherfinancials DeductionInvoices rows. */
+  deductions: FakeSettlement[];
+  /** Trendyol cargo invoice items by invoice serial number. */
+  cargoInvoices: Record<string, FakeCargoItem[]>;
+  /** Invoice links received, by package id (Trendyol) or order number (n11). */
+  invoiceLinks: Record<string, string>;
 }
 
 export interface RecordedRequest {
@@ -159,6 +209,13 @@ export function createFakeMarketplaces(
     products: (s?.products ?? []).map((p) => ({ ...p })),
     orders: (s?.orders ?? []).map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
     questions: (s?.questions ?? []).map((q) => ({ ...q })),
+    claims: (s?.claims ?? []).map((c) => ({ ...c, items: c.items.map((i) => ({ ...i })) })),
+    settlements: (s?.settlements ?? []).map((r) => ({ ...r })),
+    deductions: (s?.deductions ?? []).map((r) => ({ ...r })),
+    cargoInvoices: Object.fromEntries(
+      Object.entries(s?.cargoInvoices ?? {}).map(([k, v]) => [k, v.map((i) => ({ ...i }))]),
+    ),
+    invoiceLinks: { ...(s?.invoiceLinks ?? {}) },
   });
   const fake: FakeMarketplaces = {
     trendyol: store(seed.trendyol),
@@ -185,7 +242,7 @@ export function createFakeMarketplaces(
 }
 
 // n11's SOAP question list is a POST that only reads.
-const SOAP_READS = ["GetProductQuestionListRequest"];
+const SOAP_READS = ["GetProductQuestionListRequest", "ClaimReturnListRequest"];
 function isWrite(r: RecordedRequest) {
   const body = r.body;
   return r.method !== "GET" && !(typeof body === "string" && SOAP_READS.some((op) => body.includes(`${op}>`)));
@@ -261,9 +318,10 @@ function trendyol(fake: FakeMarketplaces, url: URL, method: string, headers: Rec
           orderDate: o.createdAt,
           customerFirstName: first,
           customerLastName: rest.join(" "),
-          cargoProviderName: "Trendyol Express",
+          cargoProviderName: o.cargoProvider ?? "Trendyol Express",
           cargoTrackingNumber: 7330000000000 + Number(o.id),
-          lines: o.lines.map((l) => ({
+          lines: o.lines.map((l, i) => ({
+            lineId: fakeLineId(o.id, i),
             barcode: l.barcode,
             stockCode: l.sku,
             productName: l.name,
@@ -322,6 +380,112 @@ function trendyol(fake: FakeMarketplaces, url: URL, method: string, headers: Rec
     q.answer = text;
     return json(200, { answerId: 9000 + Number(q.id) });
   }
+  const pkg = path.match(/^\/integration\/order\/sellers\/(\d+)\/shipment-packages\/(\d+)(\/.*)?$/);
+  if (method === "PUT" && pkg && pkg[1] === c.supplierId) {
+    const o = s.orders.find((x) => x.id === pkg[2]);
+    if (!o) return json(404, { message: "package not found" });
+    const sub = pkg[3] ?? "";
+    const known = new Set(o.lines.map((_, i) => fakeLineId(o.id, i)));
+    const lines = (body as { lines?: { lineId: number; quantity: number }[] }).lines ?? [];
+    if (sub === "") {
+      const { status } = body as { status: string };
+      const next: Record<string, string> = { Picking: "Created", Invoiced: "Picking" };
+      if (!next[status] || o.status !== next[status])
+        return json(400, { message: `cannot move ${o.status} to ${status}` });
+      if (lines.length === 0 || lines.some((l) => !known.has(l.lineId))) return json(400, { message: "bad lines" });
+      o.status = status;
+      return json(200, {});
+    }
+    if (sub === "/cargo-providers") {
+      const code = (body as { cargoProvider: string }).cargoProvider;
+      o.cargoProvider = code;
+      return json(200, {});
+    }
+    if (sub === "/items/unsupplied") {
+      if (lines.length === 0 || lines.some((l) => !known.has(l.lineId))) return json(400, { message: "bad lines" });
+      const cancelled = new Set(lines.map((l) => l.lineId));
+      const rest = o.lines.filter((_, i) => !cancelled.has(fakeLineId(o.id, i)));
+      o.status = "Cancelled";
+      // A partial cancel opens a new package for the remaining lines.
+      if (rest.length > 0)
+        s.orders.push({ ...o, id: `${o.id}9`, status: "Picking", lines: rest.map((l) => ({ ...l })) });
+      return json(200, {});
+    }
+  }
+  if (method === "POST" && path === `${base}sellers/${c.supplierId}/seller-invoice-links`) {
+    const { invoiceLink, shipmentPackageId } = body as { invoiceLink: string; shipmentPackageId: number };
+    if (s.invoiceLinks[String(shipmentPackageId)]) return json(409, { message: "invoice already sent" });
+    s.invoiceLinks[String(shipmentPackageId)] = invoiceLink;
+    return new Response(null, { status: 201 });
+  }
+  if (method === "GET" && path === `${base}order/sellers/${c.supplierId}/claims`) {
+    const page = intParam(url, "page", 0);
+    const size = intParam(url, "size", 20);
+    const rows = s.claims.filter((x) => inRange(url, x.createdAt));
+    return json(200, {
+      page,
+      size,
+      totalPages: Math.ceil(rows.length / size),
+      content: rows.slice(page * size, page * size + size).map((x) => ({
+        id: x.id,
+        claimId: x.id,
+        orderNumber: x.orderNumber,
+        claimDate: x.createdAt,
+        lastModifiedDate: x.createdAt,
+        items: x.items.map((i) => ({
+          orderLine: { barcode: i.barcode, merchantSku: i.sku, productName: i.name },
+          claimItems: [{ id: i.id, claimItemStatus: { name: x.status }, customerClaimItemReason: { name: x.reason } }],
+        })),
+      })),
+    });
+  }
+  const approve = path.match(/^\/integration\/order\/sellers\/(\d+)\/claims\/([^/]+)\/items\/approve$/);
+  if (method === "PUT" && approve && approve[1] === c.supplierId) {
+    const claim = s.claims.find((x) => x.id === approve[2]);
+    if (!claim) return json(404, { message: "claim not found" });
+    if (claim.status !== "WaitingInAction") return json(400, { message: "claim is not waiting" });
+    const ids = (body as { claimLineItemIdList: string[] }).claimLineItemIdList;
+    if (!ids.every((id) => claim.items.some((i) => i.id === id))) return json(400, { message: "bad claim items" });
+    claim.status = "Accepted";
+    return json(200, {});
+  }
+  const finance = `${base}finance/che/sellers/${c.supplierId}`;
+  if (method === "GET" && (path === `${finance}/settlements` || path === `${finance}/otherfinancials`)) {
+    const start = Number(url.searchParams.get("startDate"));
+    const end = Number(url.searchParams.get("endDate"));
+    if (!start || !end || end - start > 15 * 24 * 60 * 60 * 1000) return json(400, { message: "max 15 days" });
+    const types = (url.searchParams.get("transactionTypes") ?? url.searchParams.get("transactionType") ?? "").split(
+      ",",
+    );
+    if (!types[0]) return json(400, { message: "transactionType required" });
+    const source = path.endsWith("/settlements") ? s.settlements : s.deductions;
+    const wanted = path.endsWith("/settlements")
+      ? (r: FakeSettlement) => types.includes(r.transactionType)
+      : () => true;
+    const rows = source.filter((r) => wanted(r) && r.transactionDate >= start && r.transactionDate <= end);
+    const page = intParam(url, "page", 0);
+    const size = intParam(url, "size", 500);
+    return json(200, {
+      page,
+      size,
+      totalPages: Math.ceil(rows.length / size),
+      totalElements: rows.length,
+      content: rows.slice(page * size, page * size + size),
+    });
+  }
+  const cargo = path.match(/^\/integration\/finance\/che\/sellers\/(\d+)\/cargo-invoice\/([^/]+)\/items$/);
+  if (method === "GET" && cargo && cargo[1] === c.supplierId) {
+    const items = s.cargoInvoices[decodeURIComponent(cargo[2])] ?? [];
+    const page = intParam(url, "page", 0);
+    const size = intParam(url, "size", 500);
+    return json(200, {
+      page,
+      size,
+      totalPages: Math.ceil(items.length / size),
+      totalElements: items.length,
+      content: items.slice(page * size, page * size + size),
+    });
+  }
   return json(404, { message: `no route ${method} ${path}` });
 }
 
@@ -339,17 +503,70 @@ const soapFailure = (operation: string, code: string, message: string) =>
     `<result><status>failure</status><errorCode>${code}</errorCode><errorMessage>${escapeXml(message)}</errorMessage></result>`,
   );
 
-function n11Soap(fake: FakeMarketplaces, body: unknown) {
+const N11_SERVICE_OF: Record<string, string> = {
+  GetProductQuestionListRequest: "/ws/productService/",
+  SaveProductAnswerRequest: "/ws/productService/",
+  SaveLinkSellerInvoiceRequest: "/ws/sellerInvoiceService/",
+  ClaimReturnListRequest: "/ws/returnService/",
+  ClaimReturnApproveRequest: "/ws/returnService/",
+};
+
+function n11Soap(fake: FakeMarketplaces, servicePath: string, body: unknown) {
   const c = FAKE_CREDENTIALS.n11;
   const xml = stripPrefixes(typeof body === "string" ? body : "");
-  const operation = ["GetProductQuestionListRequest", "SaveProductAnswerRequest"].find((op) => xml.includes(`<${op}>`));
-  if (!operation) return new Response("unknown operation", { status: 500 });
+  const operation = [
+    "GetProductQuestionListRequest",
+    "SaveProductAnswerRequest",
+    "SaveLinkSellerInvoiceRequest",
+    "ClaimReturnListRequest",
+    "ClaimReturnApproveRequest",
+  ].find((op) => xml.includes(`<${op}>`));
+  if (!operation || N11_SERVICE_OF[operation] !== servicePath)
+    return new Response("unknown operation", { status: 500 });
   const name = operation.replace(/Request$/, "");
   if (xmlText(xml, "appKey") !== c.appKey || xmlText(xml, "appSecret") !== c.appSecret) {
     return soapFailure(name, "SELLER_API.authentication", "Geçersiz appKey/appSecret");
   }
   if (fake.n11SoapFailure) return soapFailure(name, "SELLER_API.error", fake.n11SoapFailure);
   const s = fake.n11;
+  if (operation === "SaveLinkSellerInvoiceRequest") {
+    const link = xmlText(xml, "url");
+    const orderNumber = xmlText(xml, "orderNumber");
+    if (!link || !orderNumber) return soapFailure(name, "SELLER_API.validation", "url ve orderNumber zorunlu");
+    s.invoiceLinks[orderNumber] = link;
+    return xmlResponse(name, `<result><status>success</status></result><url>${escapeXml(link)}</url>`);
+  }
+  if (operation === "ClaimReturnListRequest") {
+    const currentPage = Number(xmlText(xml, "currentPage")) || 0;
+    const status = xmlText(xml, "status") || "REQUESTED";
+    const rows = s.claims.filter((x) => status === "ALL" || x.status === status);
+    const pageSize = 20;
+    const items = rows
+      .slice(currentPage * pageSize, currentPage * pageSize + pageSize)
+      .map(
+        (x) =>
+          `<claimReturn><claimReturnId>${x.id}</claimReturnId><status>${x.status}</status>` +
+          `<returnReasonType>OTHER</returnReasonType><returnReasonDescription>${escapeXml(x.reason)}</returnReasonDescription>` +
+          `<orderNumber>${x.orderNumber}</orderNumber><requestDate>${new Date(x.createdAt).toISOString().slice(0, 10)}</requestDate>` +
+          `<productId>${x.items[0]?.productId ?? ""}</productId><productName>${escapeXml(x.items[0]?.name ?? "")}</productName>` +
+          `<quantity>${x.items.length}</quantity></claimReturn>`,
+      )
+      .join("");
+    return xmlResponse(
+      name,
+      `<result><status>success</status></result><pagingData><currentPage>${currentPage}</currentPage>` +
+        `<pageSize>${pageSize}</pageSize><totalCount>${rows.length}</totalCount>` +
+        `<pageCount>${Math.ceil(rows.length / pageSize)}</pageCount></pagingData>` +
+        `<claimReturnList>${items}</claimReturnList>`,
+    );
+  }
+  if (operation === "ClaimReturnApproveRequest") {
+    const claim = s.claims.find((x) => x.id === xmlText(xml, "claimReturnId"));
+    if (!claim) return soapFailure(name, "SELLER_API.notFound", "İade bulunamadı");
+    if (claim.status !== "REQUESTED") return soapFailure(name, "SELLER_API.status", "İade onaylanamaz");
+    claim.status = "APPROVED";
+    return xmlResponse(name, `<result><status>success</status></result>`);
+  }
   if (operation === "GetProductQuestionListRequest") {
     if (
       !/^\d\d\/\d\d\/\d{4}$/.test(xmlText(xml, "startDate")) ||
@@ -389,7 +606,12 @@ function n11Soap(fake: FakeMarketplaces, body: unknown) {
 function n11(fake: FakeMarketplaces, url: URL, method: string, headers: Record<string, string>, body: unknown) {
   const c = FAKE_CREDENTIALS.n11;
   if (fake.failures.n11) return json(fake.failures.n11, { message: "fail" });
-  if (method === "POST" && url.pathname === "/ws/productService/") return n11Soap(fake, body);
+  if (
+    method === "POST" &&
+    ["/ws/productService/", "/ws/sellerInvoiceService/", "/ws/returnService/"].includes(url.pathname)
+  ) {
+    return n11Soap(fake, url.pathname, body);
+  }
   if (headers.appkey !== c.appKey || headers.appsecret !== c.appSecret) return json(401, { message: "unauthorized" });
   const s = fake.n11;
   if (method === "GET" && url.pathname === "/ms/product-query") {
@@ -426,7 +648,10 @@ function n11(fake: FakeMarketplaces, url: URL, method: string, headers: Record<s
         customerfullName: o.customer,
         cargoProviderName: "Yurtiçi Kargo",
         packageHistories: [{ createdDate: o.createdAt, status: "Created" }],
-        lines: o.lines.map((l) => ({
+        lines: o.lines.map((l, i) => ({
+          orderLineId: fakeLineId(o.id, i),
+          commissionRate: l.commissionRate,
+          sellerCampaignCommissionRate: l.campaignCommissionRate,
           productName: l.name,
           stockCode: l.sku,
           barcode: l.barcode,
@@ -435,6 +660,17 @@ function n11(fake: FakeMarketplaces, url: URL, method: string, headers: Record<s
         })),
       })),
     });
+  }
+  if (method === "PUT" && url.pathname === "/rest/order/v1/update") {
+    const { lines, status } = body as { lines: { lineId: number }[]; status: string };
+    if (status !== "Picking") return json(400, { message: "only Picking" });
+    const content = lines.map(({ lineId }) => {
+      const o = s.orders.find((x) => x.lines.some((_, i) => fakeLineId(x.id, i) === lineId));
+      if (!o || o.status !== "Created") return { lineId, status: "FAILURE", reasons: "Sipariş kalemi uygun değil." };
+      o.status = "Picking";
+      return { lineId, status: "SUCCESS", reasons: "Başarıyla tamamlandı." };
+    });
+    return json(200, { content });
   }
   if (method === "POST" && url.pathname === "/ms/product/tasks/price-stock-update") {
     if (fake.n11RejectReasons)

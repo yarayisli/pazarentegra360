@@ -23,7 +23,7 @@ const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ success: false, error: { code, message } });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPES: SyncScope[] = ["all", "products", "orders", "questions"];
+const SCOPES: SyncScope[] = ["all", "products", "orders", "questions", "claims", "settlements"];
 
 const stockBody = z.object({ stock: z.number().int().min(0).max(1_000_000) });
 const priceBody = z.object({
@@ -135,11 +135,14 @@ export function createCatalogRouter(db: AnyDb, resolve: AdapterResolver) {
           totalPrice: n(o.totalPrice),
           cargoProviderName: o.cargoProviderName,
           cargoTrackingNumber: o.cargoTrackingNumber,
+          invoiceNumber: o.invoiceNumber,
+          invoiceLink: o.invoiceLink,
           orderDate: o.orderDate.getTime(),
           lines: lines
             .filter((l) => l.orderId === o.id)
             .map((l) => ({
               id: l.id,
+              lineId: l.lineId === null ? null : String(l.lineId),
               productName: l.productName,
               barcode: l.barcode,
               merchantSku: l.merchantSku,

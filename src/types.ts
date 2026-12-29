@@ -53,6 +53,8 @@ export interface ReconciliationDiscrepancy {
 export interface OrderItemLine {
   id: string;
   lineId: number;
+  /** Live mode: the marketplace's own line id (Trendyol lineId, n11 orderLineId). */
+  marketplaceLineId?: string;
   productName: string;
   barcode: string;
   merchantSku: string;
@@ -82,6 +84,9 @@ export interface PackageHistory {
 
 export interface ShipmentPackage {
   id: number;
+  /** Live mode: the server's order id, used for order operations. */
+  liveId?: string;
+  invoiceLink?: string;
   orderNumber: string;
   packetNumber?: string;
   marketplace: MarketplaceType;

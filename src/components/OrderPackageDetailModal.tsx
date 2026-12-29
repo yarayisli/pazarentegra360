@@ -21,6 +21,8 @@ interface OrderPackageDetailModalProps {
   onUpdateStatus: (id: number, newStatus: PackageStatus) => void;
   onPrintLabel: (pkg: ShipmentPackage) => void;
   onSplitPackage: (pkg: ShipmentPackage, lineIdToSplit: string) => void;
+  /** Live mode: marketplace order operations, shown above the package details. */
+  liveActions?: React.ReactNode;
 }
 
 export const OrderPackageDetailModal: React.FC<OrderPackageDetailModalProps> = ({
@@ -29,6 +31,7 @@ export const OrderPackageDetailModal: React.FC<OrderPackageDetailModalProps> = (
   onUpdateStatus,
   onPrintLabel,
   onSplitPackage,
+  liveActions,
 }) => {
   const [invoiceNumberInput, setInvoiceNumberInput] = useState(pkg?.invoiceNumber || "");
   const [showInvoiceInput, setShowInvoiceInput] = useState(false);
@@ -147,58 +150,61 @@ export const OrderPackageDetailModal: React.FC<OrderPackageDetailModalProps> = (
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Action Quick Bar */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center space-x-2">
-              <span className="text-xs font-semibold text-slate-500">Hızlı Statü Değiştir:</span>
-              {pkg.packageStatus === "Created" && (
-                <button
-                  onClick={() => onUpdateStatus(pkg.id, "Picking")}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
-                >
-                  <Package className="w-3.5 h-3.5" />
-                  <span>Toplama Listesine Al (Picking)</span>
-                </button>
-              )}
-              {pkg.packageStatus === "Picking" && (
-                <button
-                  onClick={() => setShowInvoiceInput(true)}
-                  className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
-                >
-                  <Receipt className="w-3.5 h-3.5" />
-                  <span>Faturalandır (Invoiced)</span>
-                </button>
-              )}
-              {pkg.packageStatus === "Invoiced" && (
-                <button
-                  onClick={() => onUpdateStatus(pkg.id, "Shipped")}
-                  className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
-                >
-                  <Truck className="w-3.5 h-3.5" />
-                  <span>Kargoya Teslim Et (Shipped)</span>
-                </button>
-              )}
-              {pkg.packageStatus === "Shipped" && (
-                <button
-                  onClick={() => onUpdateStatus(pkg.id, "Delivered")}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Teslim Edildi Olarak İşle</span>
-                </button>
-              )}
-            </div>
+          {/* Action Quick Bar (demo); live mode shows the marketplace operations instead */}
+          {liveActions}
+          {!liveActions && (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-semibold text-slate-500">Hızlı Statü Değiştir:</span>
+                {pkg.packageStatus === "Created" && (
+                  <button
+                    onClick={() => onUpdateStatus(pkg.id, "Picking")}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>Toplama Listesine Al (Picking)</span>
+                  </button>
+                )}
+                {pkg.packageStatus === "Picking" && (
+                  <button
+                    onClick={() => setShowInvoiceInput(true)}
+                    className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Faturalandır (Invoiced)</span>
+                  </button>
+                )}
+                {pkg.packageStatus === "Invoiced" && (
+                  <button
+                    onClick={() => onUpdateStatus(pkg.id, "Shipped")}
+                    className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    <span>Kargoya Teslim Et (Shipped)</span>
+                  </button>
+                )}
+                {pkg.packageStatus === "Shipped" && (
+                  <button
+                    onClick={() => onUpdateStatus(pkg.id, "Delivered")}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Teslim Edildi Olarak İşle</span>
+                  </button>
+                )}
+              </div>
 
-            <div className="flex items-center space-x-2">
-              <button
-                onClick={() => onPrintLabel(pkg)}
-                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1.5"
-              >
-                <Printer className="w-3.5 h-3.5 text-amber-400" />
-                <span>Kargo Etiketi Yazdır</span>
-              </button>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => onPrintLabel(pkg)}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-colors flex items-center space-x-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Kargo Etiketi Yazdır</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Invoice Input Form if active */}
           {showInvoiceInput && (

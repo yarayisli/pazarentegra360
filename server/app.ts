@@ -13,6 +13,7 @@ import { createJobsRouter } from "./routes/jobs";
 import { createAuditRouter } from "./routes/audit";
 import { createPendingActionsRouter } from "./routes/pendingActions";
 import { createCatalogRouter } from "./routes/catalog";
+import { createOrderOperationsRouter } from "./routes/orderOperations";
 import { createQuestionsRouter } from "./routes/questions";
 import type { AdapterResolver } from "./services/pendingActions";
 import { createAccountAdapterResolver } from "./services/accountAdapters";
@@ -56,6 +57,7 @@ export function createApp({
   app.use(createMarketplaceAccountsRouter(db, resolve));
   app.use(createCatalogRouter(db, resolve));
   app.use(createQuestionsRouter(db, resolve, { getClient: ai?.getClient }));
+  app.use(createOrderOperationsRouter(db, resolve));
   app.use(createJobsRouter(boss));
   app.use(createPendingActionsRouter(db, resolve));
   app.use(createAuditRouter(db));

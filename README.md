@@ -82,6 +82,8 @@ Katalog API'si (ADR 0019): `GET /api/products`, `GET /api/orders`, `PUT /api/pro
 
 Müşteri soruları ve öneriler (ADR 0020): `GET /api/questions?status=WAITING`, `POST /api/questions/:id/draft` (AI taslağı; `GEMINI_API_KEY` yoksa kural tabanlı), `POST /api/questions/:id/answer` (yanıtı onay kuyruğuna koyar; müşteriye ancak `POST /api/pending-actions/:id/approve` ile gider), `GET /api/ai/suggestions` (`?summary=1` ile Gemini özeti). Sorular Trendyol ve n11 için okunur; n11 soru listesi dakikada bir okunabilir. Hepsiburada soruları henüz desteklenmiyor.
 
+Sipariş işlemleri, iadeler ve kesinti denetimi (ADR 0021): `GET /api/order-operations` (pazaryeri başına desteklenen işlemler ve kargo kodları), `POST /api/orders/:id/operations` (`PICKING`, `INVOICED`, `CARGO_PROVIDER`, `INVOICE_LINK`, `CANCEL_LINES`; fatura linki ve iptal önce onay kuyruğuna düşer), `GET /api/claims`, `POST /api/claims/:id/approve` (`{ restock }`; her zaman onay ister), `GET /api/deductions/audit`, `GET`/`PUT /api/deductions/expectations`. Trendyol'da bütün işlemler, n11'de Hazırlanıyor bildirimi, fatura linki ve iade onayı var; Hepsiburada'da henüz hiçbiri yok. Kesinti denetimi salt okunurdur.
+
 Mimari kararlar [`docs/adr/`](docs/adr/) altında, pazaryeri bilgileri [`docs/pazaryerleri/`](docs/pazaryerleri/) altındadır.
 
 Üretim dağıtımı (Dockerfile, API + worker + migration, env değişkenleri): [`docs/dağıtım.md`](docs/dağıtım.md).

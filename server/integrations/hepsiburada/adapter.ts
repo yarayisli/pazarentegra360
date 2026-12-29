@@ -155,6 +155,10 @@ export function createHepsiburadaAdapter(config: AdapterConfig, deps: AdapterDep
       "answerQuestion",
       "fetchClaims",
       "fetchSettlements",
+      "changeCargoProvider",
+      "sendInvoiceLink",
+      "cancelOrderLines",
+      "approveClaim",
     ]),
   } as MarketplaceAdapter;
 }

@@ -43,6 +43,10 @@ describe("schema migrations", () => {
       "webhook_logs",
       "pending_actions",
       "audit_logs",
+      "marketplace_questions",
+      "marketplace_claims",
+      "settlement_entries",
+      "deduction_expectations",
     ]) {
       expect(names).toContain(t);
     }
@@ -52,7 +56,7 @@ describe("schema migrations", () => {
     const res = await client.query<{ table_name: string }>(
       "select table_name from information_schema.columns where table_schema = 'public' and column_name = 'tenant_id'",
     );
-    expect(res.rows).toHaveLength(12);
+    expect(res.rows).toHaveLength(15);
   });
 });
 

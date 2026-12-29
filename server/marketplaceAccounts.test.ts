@@ -134,7 +134,7 @@ describe("/api/marketplace-accounts", () => {
 
   it("validates marketplace and ids", async () => {
     const agent = await t.signUp();
-    expect((await agent.post("/api/marketplace-accounts").send({ marketplace: "amazon" })).status).toBe(400);
+    expect((await agent.post("/api/marketplace-accounts").send({ marketplace: "ebay" })).status).toBe(400);
     expect((await agent.put("/api/marketplace-accounts/not-a-uuid").send({})).status).toBe(404);
     expect((await agent.delete("/api/marketplace-accounts/not-a-uuid")).status).toBe(404);
     expect((await agent.post("/api/marketplace-accounts/not-a-uuid/test")).status).toBe(404);

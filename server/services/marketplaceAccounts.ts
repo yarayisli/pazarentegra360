@@ -1,51 +1,31 @@
 import { and, eq } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { marketplaceAccounts } from "../db/schema";
+import { isPlatformCode, platformOf, PLATFORMS } from "../integrations/platforms";
 import { decryptJson, encryptJson } from "./crypto";
 
-export const MARKETPLACES = ["trendyol", "hepsiburada", "n11", "ikas"] as const;
-export type Marketplace = (typeof MARKETPLACES)[number];
+export type Marketplace = string;
 export type AccountConfig = Record<string, string | boolean>;
 
 export const MASK = "••••";
 
-// Identifier fields are shown as-is; every other string field is treated as a secret.
-const PUBLIC_FIELDS = new Set(["supplierId", "merchantId", "storeDomain", "storeName", "integratorName"]);
+// Fields come from each platform's definition (ADR 0022): only those are ever read from a request
+// or stored, so unknown keys (e.g. "__proto__") are dropped.
+const fieldsOf = (marketplace: string) => platformOf(marketplace)?.fields ?? [];
 
-// Fields that must be present for a connection test to pass.
-const REQUIRED_FIELDS: Record<Marketplace, string[]> = {
-  trendyol: ["supplierId", "apiKey", "apiSecret"],
-  hepsiburada: ["merchantId", "serviceKey"],
-  n11: ["appKey", "appSecret"],
-  ikas: ["storeDomain", "apiClientId", "apiClientSecret"],
-};
+/** Every platform's non-secret field keys; secrets are masked in responses. */
+const PUBLIC_FIELDS = new Set(PLATFORMS.flatMap((p) => p.fields.filter((f) => !f.secret).map((f) => f.key)));
 
-export const isMarketplace = (v: unknown): v is Marketplace => MARKETPLACES.includes(v as Marketplace);
-
-// Only these fields are ever read from a request or stored; unknown keys (e.g. "__proto__") are dropped.
-const ALLOWED_FIELDS: Record<Marketplace, string[]> = {
-  trendyol: [
-    "supplierId",
-    "apiKey",
-    "apiSecret",
-    "autoPicking",
-    "autoInvoice",
-    "testMode",
-    "webhookActive",
-    "storeName",
-  ],
-  hepsiburada: ["merchantId", "serviceKey", "integratorName", "autoInvoice", "testMode", "storeName"],
-  n11: ["appKey", "appSecret", "autoInvoice", "testMode", "storeName"],
-  ikas: ["storeDomain", "apiClientId", "apiClientSecret", "syncInventory", "syncOrders", "storeName"],
-};
+export const isMarketplace = (v: unknown): v is Marketplace => isPlatformCode(v);
 
 export function sanitizeConfig(marketplace: Marketplace, input: unknown): AccountConfig {
   if (typeof input !== "object" || input === null) return {};
   const source = input as Record<string, unknown>;
   const entries: [string, string | boolean][] = [];
-  for (const field of ALLOWED_FIELDS[marketplace]) {
-    const v = Object.hasOwn(source, field) ? source[field] : undefined;
-    if (typeof v === "string" || typeof v === "boolean") entries.push([field, v]);
+  for (const field of fieldsOf(marketplace)) {
+    const v = Object.hasOwn(source, field.key) ? source[field.key] : undefined;
+    if (field.type === "boolean" ? typeof v === "boolean" : typeof v === "string")
+      entries.push([field.key, v as string | boolean]);
   }
   return Object.fromEntries(entries);
 }
@@ -72,7 +52,10 @@ export function mergeConfig(existing: AccountConfig, incoming: AccountConfig): A
 }
 
 export function missingFields(marketplace: Marketplace, config: AccountConfig): string[] {
-  return REQUIRED_FIELDS[marketplace].filter((f) => typeof config[f] !== "string" || config[f] === "");
+  return fieldsOf(marketplace)
+    .filter((f) => f.required)
+    .map((f) => f.key)
+    .filter((f) => typeof config[f] !== "string" || config[f] === "");
 }
 
 export interface AccountView {
@@ -128,19 +111,13 @@ async function findRow(db: AnyDb, tenantId: string, id: string): Promise<Row | u
 }
 
 /** Fields that decide which store (and which environment) the account talks to. */
-const IDENTITY_FIELDS = [
-  "supplierId",
-  "apiKey",
-  "apiSecret",
-  "merchantId",
-  "serviceKey",
-  "appKey",
-  "appSecret",
-  "storeDomain",
-  "apiClientId",
-  "apiClientSecret",
+const identityFields = (marketplace: string) => [
+  ...fieldsOf(marketplace)
+    .filter((f) => f.required || f.secret)
+    .map((f) => f.key),
   "testMode",
-] as const;
+  "marketplaceId",
+];
 
 export async function updateAccount(db: AnyDb, tenantId: string, id: string, rawIncoming: unknown) {
   const row = await findRow(db, tenantId, id);
@@ -150,7 +127,7 @@ export async function updateAccount(db: AnyDb, tenantId: string, id: string, raw
   const config = mergeConfig(existing, sanitizeConfig(marketplace, rawIncoming));
   // New credentials may point at another store (or switch test/live): the account must be
   // tested again, and its next sync starts fresh so older orders don't count as new sales.
-  const identityChanged = IDENTITY_FIELDS.some((k) => (existing[k] ?? null) !== (config[k] ?? null));
+  const identityChanged = identityFields(marketplace).some((k) => (existing[k] ?? null) !== (config[k] ?? null));
   const [updated] = await db
     .update(marketplaceAccounts)
     .set({

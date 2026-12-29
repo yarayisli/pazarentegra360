@@ -3,6 +3,7 @@ import type { AnyDb } from "../db/seed";
 import { marketplaceClaims, pendingActions } from "../db/schema";
 import type { ClaimStatus, MarketplaceAdapter, MarketplaceClaim, MarketplaceClaimLine } from "../integrations/types";
 import type { SyncAccount } from "./catalogSync";
+import { supports } from "../integrations/platforms";
 import { isMarketplaceCode, submitAction, type AdapterResolver, type PendingActionView } from "./pendingActions";
 
 // Returns (ADR 0021): read from the marketplaces, approved only through the safety brake, where
@@ -104,8 +105,6 @@ export type ClaimApprovalResult =
   | { ok: true; outcome: "EXECUTED" | "PENDING" | "FAILED"; action: PendingActionView }
   | { ok: false; reason: "NOT_FOUND" | "NOT_WAITING" | "NOT_SUPPORTED" | "ALREADY_QUEUED" };
 
-const APPROVABLE = new Set(["trendyol", "n11"]);
-
 export async function submitClaimApproval(
   db: AnyDb,
   ctx: { tenantId: string; userId: string | null },
@@ -119,7 +118,7 @@ export async function submitClaimApproval(
     .where(and(eq(marketplaceClaims.tenantId, ctx.tenantId), eq(marketplaceClaims.id, id)));
   if (!row) return { ok: false, reason: "NOT_FOUND" };
   if (row.status !== "WAITING") return { ok: false, reason: "NOT_WAITING" };
-  if (!isMarketplaceCode(row.marketplace) || !APPROVABLE.has(row.marketplace)) {
+  if (!isMarketplaceCode(row.marketplace) || !supports(row.marketplace, "approveClaim")) {
     return { ok: false, reason: "NOT_SUPPORTED" };
   }
   if (row.pendingActionId) {

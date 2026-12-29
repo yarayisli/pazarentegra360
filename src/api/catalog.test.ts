@@ -74,9 +74,11 @@ describe("catalog mapping", () => {
       shipmentAddress: { fullName: "Ayşe Yılmaz" },
     });
     expect(pkg.lines[0]).toMatchObject({ lineId: 1, merchantSku: "", quantity: 2 });
+    // ADR 0022: an order keeps its own platform code; it is never shown as another platform's.
+    expect(toShipmentPackage({ ...apiOrder, marketplace: "idefix" }).marketplace).toBe("idefix");
     expect(
       toShipmentPackage({ ...apiOrder, marketplace: "other", totalPrice: null, grossAmount: null }).marketplace,
-    ).toBe("trendyol");
+    ).toBe("other");
   });
 
   it("describes sync runs and stock pushes in Turkish", () => {

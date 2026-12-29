@@ -15,6 +15,7 @@ import { createPendingActionsRouter } from "./routes/pendingActions";
 import { createCatalogRouter } from "./routes/catalog";
 import { createOrderOperationsRouter } from "./routes/orderOperations";
 import { createQuestionsRouter } from "./routes/questions";
+import { createPlatformsRouter } from "./routes/platforms";
 import type { AdapterResolver } from "./services/pendingActions";
 import { createAccountAdapterResolver } from "./services/accountAdapters";
 import { createMarketplaceRegistry } from "./integrations/adapters";
@@ -54,6 +55,7 @@ export function createApp({
   app.use(createWebhooksRouter(db));
   app.use(createAiRouter(db, ai));
   app.use(createIntegrationsRouter());
+  app.use(createPlatformsRouter());
   app.use(createMarketplaceAccountsRouter(db, resolve));
   app.use(createCatalogRouter(db, resolve));
   app.use(createQuestionsRouter(db, resolve, { getClient: ai?.getClient }));

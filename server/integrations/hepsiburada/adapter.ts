@@ -41,7 +41,7 @@ export const HB_OMS_SIT_URL = "https://oms-external-sit.hepsiburada.com/";
 const PAGE_MAX = 100;
 const UPLOAD_BATCH = 1000;
 
-const CAPABILITIES: AdapterMethod[] = ["fetchProducts", "fetchOrders", "updateStockPrice"];
+export const HB_CAPABILITIES: readonly AdapterMethod[] = ["fetchProducts", "fetchOrders", "updateStockPrice"];
 
 const STATUS_MAP: Record<string, PackageStatus> = {
   Open: "Created",
@@ -145,7 +145,7 @@ export function createHepsiburadaAdapter(config: AdapterConfig, deps: AdapterDep
 
   return {
     code: "hepsiburada",
-    capabilities: new Set(CAPABILITIES),
+    capabilities: new Set(HB_CAPABILITIES),
     fetchProducts,
     fetchOrders,
     updateStockPrice,

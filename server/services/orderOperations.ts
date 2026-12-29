@@ -1,22 +1,30 @@
 import { and, eq } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { marketplaceAccounts, orderLines, orders, pendingActions } from "../db/schema";
-import { TRENDYOL_CARGO_PROVIDERS, TRENDYOL_INVOICE_NUMBER } from "../integrations/trendyol/adapter";
+import { PLATFORMS } from "../integrations/platforms";
+import { TRENDYOL_INVOICE_NUMBER } from "../integrations/trendyol/adapter";
 import { N11_INVOICE_URL, N11_INVOICE_URL_MAX } from "../integrations/n11/adapter";
-import type { AdapterMethod, CancelReason } from "../integrations/types";
+import type { AdapterMethod, CancelReason, OrderOperation } from "../integrations/types";
 import { isMarketplaceCode, submitAction, type AdapterResolver, type PendingActionView } from "./pendingActions";
 import type { OutboundAction } from "./safetyGuard";
 
 // Order operations from the panel (ADR 0021): every one goes through the safety brake. Invoice
 // links and cancellations always wait for approval; status notices and cargo changes run at once.
 
-export type OrderOperation = "PICKING" | "INVOICED" | "CARGO_PROVIDER" | "INVOICE_LINK" | "CANCEL_LINES";
+export type { OrderOperation };
 
-/** Which operations each marketplace's documented API supports (docs/pazaryerleri/*.md). */
-export const ORDER_OPERATIONS: Record<string, readonly OrderOperation[]> = {
-  trendyol: ["PICKING", "INVOICED", "CARGO_PROVIDER", "INVOICE_LINK", "CANCEL_LINES"],
-  n11: ["PICKING", "INVOICE_LINK"],
-  hepsiburada: [],
+/** Which operations each platform's documented API supports (ADR 0022: from the platform definitions). */
+export const ORDER_OPERATIONS: Readonly<Record<string, readonly OrderOperation[]>> = Object.fromEntries(
+  PLATFORMS.map((p) => [p.code, p.orderOperations]),
+);
+
+/** Turkish names of the operations, for the platform list. */
+export const ORDER_OPERATION_LABEL: Readonly<Record<OrderOperation, string>> = {
+  PICKING: "Hazırlanıyor bildirimi",
+  INVOICED: "Faturalandı bildirimi",
+  CARGO_PROVIDER: "Kargo firması değiştirme",
+  INVOICE_LINK: "Fatura linki",
+  CANCEL_LINES: "Ürün iptali",
 };
 
 /** The adapter method each operation needs; a test keeps this table in step with the adapters. */
@@ -37,9 +45,9 @@ const ALLOWED_FROM: Record<OrderOperation, readonly string[]> = {
   CANCEL_LINES: ["Created", "Picking", "Invoiced"],
 };
 
-export const CARGO_PROVIDERS: Record<string, Readonly<Record<string, string>>> = {
-  trendyol: TRENDYOL_CARGO_PROVIDERS,
-};
+export const CARGO_PROVIDERS: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.fromEntries(
+  PLATFORMS.flatMap((p) => (p.cargoProviders ? [[p.code, p.cargoProviders]] : [])),
+);
 
 export const CANCEL_REASONS: Record<CancelReason, string> = {
   OUT_OF_STOCK: "Stok tükendi",

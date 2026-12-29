@@ -30,7 +30,7 @@ import {
   TRENDYOL_SETTLEMENT_WINDOW_MS,
   TRENDYOL_STAGE_URL,
 } from "./trendyol/adapter";
-import { AdapterNotRegisteredError, NotSupportedError } from "./types";
+import { NotSupportedError, UnknownMarketplaceError } from "./types";
 
 const seeded = () =>
   createFakeMarketplaces({
@@ -753,13 +753,16 @@ describe("hepsiburada adapter", () => {
 });
 
 describe("marketplace registry and errors", () => {
-  it("creates all three adapters from stored account config", async () => {
+  it("creates every platform's adapter from stored account config", async () => {
     const fake = seeded();
     const registry = createMarketplaceRegistry(deps(fake));
     expect(registry.create("trendyol", { config: { ...FAKE_CREDENTIALS.trendyol } }).code).toBe("trendyol");
     expect(registry.create("n11", { config: { ...FAKE_CREDENTIALS.n11 } }).code).toBe("n11");
     expect(registry.create("hepsiburada", { config: { ...FAKE_CREDENTIALS.hepsiburada } }).code).toBe("hepsiburada");
-    expect(() => registry.create("ikas", { config: {} })).toThrow(AdapterNotRegisteredError);
+    expect(registry.create("idefix", { config: { ...FAKE_CREDENTIALS.idefix } }).code).toBe("idefix");
+    expect(registry.create("amazon", { config: { ...FAKE_CREDENTIALS.amazon } }).code).toBe("amazon");
+    expect(registry.create("ikas", { config: { ...FAKE_CREDENTIALS.ikas } }).code).toBe("ikas");
+    expect(() => registry.create("ebay", { config: {} })).toThrow(UnknownMarketplaceError);
   });
 
   it("explains failures in Turkish without leaking credentials", () => {

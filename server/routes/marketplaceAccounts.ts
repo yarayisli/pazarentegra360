@@ -3,6 +3,7 @@ import rateLimit from "express-rate-limit";
 import type { AnyDb } from "../db/seed";
 import { tenantIdOf } from "../middleware/auth";
 import { describeMarketplaceError } from "../integrations/describeError";
+import { hasAdapter, platformName } from "../integrations/platforms";
 import { recordAudit } from "../services/audit";
 import { EncryptionKeyError } from "../services/crypto";
 import {
@@ -17,10 +18,6 @@ import {
   type ConnectionCheck,
 } from "../services/marketplaceAccounts";
 import { unavailableAdapterResolver, type AdapterResolver } from "../services/pendingActions";
-
-// Marketplaces with a real adapter; others (ikas) only get the required-fields check.
-const VERIFIABLE = new Set(["trendyol", "hepsiburada", "n11"]);
-const LABEL: Record<string, string> = { trendyol: "Trendyol", hepsiburada: "Hepsiburada", n11: "N11", ikas: "ikas" };
 
 const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ success: false, error: { code, message } });
@@ -108,7 +105,8 @@ export function createMarketplaceAccountsRouter(db: AnyDb, resolve: AdapterResol
       const tenantId = tenantIdOf(req);
       // A real, read-only call: one product page. Nothing is written to the marketplace.
       const check: ConnectionCheck = async (account) => {
-        if (!VERIFIABLE.has(account.marketplace)) return;
+        // Platforms without an adapter only get the required-fields check.
+        if (!hasAdapter(account.marketplace)) return;
         const adapter = await resolve({ tenantId, accountId: account.id, marketplace: account.marketplace });
         await adapter.fetchProducts({ pageSize: 1 });
       };
@@ -126,8 +124,8 @@ export function createMarketplaceAccountsRouter(db: AnyDb, resolve: AdapterResol
       if (result.error) {
         return fail(res, 502, "CONNECTION_FAILED", describeMarketplaceError(result.error));
       }
-      const message = VERIFIABLE.has(result.marketplace)
-        ? `${LABEL[result.marketplace]} bağlantısı başarılı: API isteği yanıt verdi.`
+      const message = hasAdapter(result.marketplace)
+        ? `${platformName(result.marketplace)} bağlantısı başarılı: API isteği yanıt verdi.`
         : "Kimlik bilgileri kaydedildi.";
       res.json({ success: true, status: result.status, message });
     } catch (err) {

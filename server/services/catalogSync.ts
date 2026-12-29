@@ -10,6 +10,7 @@ import {
   products,
 } from "../db/schema";
 import { syncClaims, type ClaimSyncResult } from "./claims";
+import { PLATFORMS } from "../integrations/platforms";
 import { externalIdToNumber } from "./externalIds";
 import { syncSettlements, type SettlementSyncResult } from "./settlements";
 import { syncQuestions, type QuestionSyncResult } from "./questions";
@@ -28,14 +29,18 @@ const MAX_PAGES = 500;
 /** Orders of the last 7 days are read on every sync (Trendyol allows at most two weeks per query). */
 export const ORDER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Marketplaces with a real adapter (ikas is stored but not synced yet). */
-export const SYNCABLE_MARKETPLACES: ReadonlySet<string> = new Set(["trendyol", "hepsiburada", "n11"]);
+/** Platforms with a real adapter (ADR 0022). */
+export const SYNCABLE_MARKETPLACES: ReadonlySet<string> = new Set(
+  PLATFORMS.filter((p) => p.createAdapter).map((p) => p.code),
+);
 
 /**
- * Marketplaces whose write endpoints are verified against official docs. Hepsiburada's docs could
+ * Platforms whose write endpoints are verified against official docs. Hepsiburada's docs could
  * not be read (ADR 0019), so its stock and price stay read-only until they are verified.
  */
-export const WRITABLE_MARKETPLACES: ReadonlySet<string> = new Set(["trendyol", "n11"]);
+export const WRITABLE_MARKETPLACES: ReadonlySet<string> = new Set(
+  PLATFORMS.filter((p) => p.createAdapter && p.stockPriceWritable).map((p) => p.code),
+);
 
 /** Orders that never consumed stock. */
 const NO_STOCK_STATUSES = new Set(["Cancelled", "Returned"]);
@@ -61,7 +66,15 @@ async function loadProductIndex(db: AnyDb, tenantId: string) {
     .where(eq(products.tenantId, tenantId));
   const byBarcode = new Map(rows.map((r) => [r.barcode, r.id]));
   const bySku = new Map(rows.filter((r) => r.sku).map((r) => [r.sku, r.id]));
+  // Products first seen on a channel without barcodes (Amazon, Hepsiburada) carry their SKU as barcode.
+  const placeholders = new Map(rows.filter((r) => r.sku && r.barcode === r.sku).map((r) => [r.sku, r.id]));
   return {
+    /** A barcode-less product with this SKU, which a barcoded item may take over once. */
+    placeholder: (sku: string) => (sku ? placeholders.get(sku) : undefined),
+    claim: (id: string, barcode: string, sku: string) => {
+      placeholders.delete(sku);
+      byBarcode.set(barcode, id);
+    },
     // Variants often share a stock code, so an item with a barcode matches by barcode only.
     // Items without one (Hepsiburada) match by stock code, which sellers often set to the barcode.
     find: (barcode: string, sku: string): string | undefined =>
@@ -96,6 +109,23 @@ export async function syncProducts(
       const barcode = item.barcode || item.merchantSku;
       if (!barcode) continue;
       let productId = index.find(item.barcode, item.merchantSku);
+      const placeholder = productId || !item.barcode ? undefined : index.placeholder(item.merchantSku);
+      if (placeholder) {
+        // The product came from a channel without barcodes; it now gets its real barcode, so a
+        // second variant sharing the stock code cannot take it as well.
+        await db
+          .update(products)
+          .set({ barcode: item.barcode })
+          .where(
+            and(
+              eq(products.tenantId, account.tenantId),
+              eq(products.id, placeholder),
+              eq(products.barcode, item.merchantSku),
+            ),
+          );
+        index.claim(placeholder, item.barcode, item.merchantSku);
+        productId = placeholder;
+      }
       if (!productId) {
         const [row] = await db
           .insert(products)

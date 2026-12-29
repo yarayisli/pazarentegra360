@@ -1,19 +1,18 @@
 import type { AdapterConfig, AdapterDeps } from "./common";
-import { createHepsiburadaAdapter } from "./hepsiburada/adapter";
-import { createN11Adapter } from "./n11/adapter";
+import { PLATFORMS } from "./platforms";
 import { createAdapterRegistry } from "./registry";
-import { createTrendyolAdapter } from "./trendyol/adapter";
 
 export interface AccountAdapterContext {
   config: AdapterConfig;
 }
 
-/** Registry with the real Trendyol, Hepsiburada and n11 adapters. `deps.fetch` is mocked in tests. */
+/** Registry with every platform that has a real adapter (ADR 0022). `deps.fetch` is mocked in tests. */
 export function createMarketplaceRegistry(deps: AdapterDeps = {}) {
   const registry = createAdapterRegistry<AccountAdapterContext>();
-  registry.register("trendyol", ({ config }) => createTrendyolAdapter(config, deps));
-  registry.register("hepsiburada", ({ config }) => createHepsiburadaAdapter(config, deps));
-  registry.register("n11", ({ config }) => createN11Adapter(config, deps));
+  for (const platform of PLATFORMS) {
+    const create = platform.createAdapter;
+    if (create) registry.register(platform.code, ({ config }) => create(config, deps));
+  }
   return registry;
 }
 

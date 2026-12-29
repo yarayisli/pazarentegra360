@@ -18,6 +18,7 @@ import {
   getGeminiClient,
   type AiClient,
 } from "../services/ai";
+import { computeSuggestions, summarizeSuggestions } from "../services/suggestions";
 
 const shortText = (max: number) => z.string().trim().max(max).optional();
 
@@ -75,6 +76,11 @@ export function createAiRouter(
 
       const { prompt, context } = req.body as z.infer<typeof copilotSchema>;
       const tenantContext = await buildTenantContext(db, tenantIdOf(req));
+      tenantContext.suggestions = (await computeSuggestions(db, tenantIdOf(req))).map(({ title, detail, items }) => ({
+        title,
+        detail,
+        items,
+      }));
       try {
         const text = await generateText(
           ai,
@@ -86,6 +92,25 @@ export function createAiRouter(
       } catch (err) {
         req.log?.error({ err }, "AI copilot failed");
         unavailable(res);
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Suggestions from the tenant's own data. Works without an AI key; `?summary=1` adds a short
+  // Gemini action plan over the same facts when a key is set.
+  router.get("/api/ai/suggestions", async (req, res, next) => {
+    try {
+      const suggestions = await computeSuggestions(db, tenantIdOf(req));
+      const ai = req.query.summary === "1" ? getClient() : null;
+      if (!ai) return res.json({ success: true, suggestions, summary: null, source: "rules" });
+      try {
+        const summary = await summarizeSuggestions(ai, suggestions);
+        res.json({ success: true, suggestions, summary: summary || null, source: summary ? "gemini" : "rules" });
+      } catch (err) {
+        req.log?.error({ err }, "AI suggestion summary failed");
+        res.json({ success: true, suggestions, summary: null, source: "rules" });
       }
     } catch (err) {
       next(err);

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { marketplaceAccounts } from "./db/schema";
 import { decryptJson, encryptJson, EncryptionKeyError, getEncryptionKey } from "./services/crypto";
+import { createFakeMarketplaces, FAKE_CREDENTIALS, product } from "./integrations/testing/fakeMarketplaces";
 import { createTestApp } from "./testApp";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 }); // each test boots an embedded Postgres and hashes with scrypt
@@ -149,12 +150,21 @@ describe("/api/marketplace-accounts", () => {
   });
 
   it("tests a connection: connected when complete, 400 when fields are missing", async () => {
+    // The test makes one read-only product call; the fake marketplace answers it.
+    const fake = createFakeMarketplaces({ trendyol: { products: [product(1)] }, n11: { products: [product(1)] } });
+    await t.close();
+    t = await createTestApp({ marketplaceFetch: fake.fetch });
     const agent = await t.signUp();
-    const ok = await agent.post("/api/marketplace-accounts").send({ marketplace: "trendyol", config: trendyol });
+    const ok = await agent
+      .post("/api/marketplace-accounts")
+      .send({ marketplace: "trendyol", config: { ...FAKE_CREDENTIALS.trendyol, storeName: "Mağazam" } });
     const res = await agent.post(`/api/marketplace-accounts/${ok.body.account.id}/test`);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ success: true, status: "CONNECTED" });
     expect((await agent.get("/api/marketplace-accounts")).body.accounts[0].status).toBe("CONNECTED");
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0].method).toBe("GET");
+    expect(fake.requests[0].url.searchParams.get("size")).toBe("1");
 
     const hb = await agent
       .post("/api/marketplace-accounts")
@@ -165,8 +175,36 @@ describe("/api/marketplace-accounts", () => {
 
     const n11 = await agent
       .post("/api/marketplace-accounts")
-      .send({ marketplace: "n11", config: { appKey: "k", appSecret: "s" } });
+      .send({ marketplace: "n11", config: { ...FAKE_CREDENTIALS.n11 } });
     expect((await agent.post(`/api/marketplace-accounts/${n11.body.account.id}/test`)).body.message).toBeTruthy();
+    expect(fake.writes("trendyol")).toEqual([]);
+    expect(fake.writes("n11")).toEqual([]);
+  });
+
+  it("marks the account ERROR and answers 502 when the marketplace rejects the credentials", async () => {
+    const fake = createFakeMarketplaces();
+    await t.close();
+    t = await createTestApp({ marketplaceFetch: fake.fetch });
+    const agent = await t.signUp();
+    const created = await agent
+      .post("/api/marketplace-accounts")
+      .send({ marketplace: "n11", config: { appKey: "yanlis", appSecret: "yanlis" } });
+    const res = await agent.post(`/api/marketplace-accounts/${created.body.account.id}/test`);
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("CONNECTION_FAILED");
+    expect(res.body.error.message).toMatch(/401/);
+    expect(res.body.error.message).not.toContain("yanlis");
+    expect((await agent.get("/api/marketplace-accounts")).body.accounts[0].status).toBe("ERROR");
+  });
+
+  it("reports a connection failure when the network is unreachable", async () => {
+    const agent = await t.signUp();
+    const created = await agent
+      .post("/api/marketplace-accounts")
+      .send({ marketplace: "hepsiburada", config: { ...FAKE_CREDENTIALS.hepsiburada } });
+    const res = await agent.post(`/api/marketplace-accounts/${created.body.account.id}/test`);
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("CONNECTION_FAILED");
   });
 
   it("answers 503 CONFIG_MISSING when the encryption key is not configured", async () => {

@@ -67,6 +67,10 @@ export const marketplaceAccounts = pgTable(
     // Encrypted by #9; never store plaintext credentials here.
     encryptedCredentials: text("encrypted_credentials"),
     status: text("status").notNull().default("DISCONNECTED"),
+    // Catalog sync bookkeeping. The first order sync is a baseline and does not move stock.
+    lastProductSyncAt: timestamp("last_product_sync_at", { withTimezone: true }),
+    lastOrderSyncAt: timestamp("last_order_sync_at", { withTimezone: true }),
+    lastSyncError: text("last_sync_error"),
     createdAt: createdAt(),
   },
   (t) => [index("marketplace_accounts_tenant_idx").on(t.tenantId)],
@@ -85,6 +89,8 @@ export const products = pgTable(
     imageUrl: text("image_url"),
     totalStock: integer("total_stock").notNull().default(0),
     reservedStock: integer("reserved_stock").notNull().default(0),
+    // Master stock changed and not every channel has it yet; catalog sync retries until done.
+    stockPushDue: boolean("stock_push_due").notNull().default(false),
     buyingPrice: money("buying_price"),
     basePrice: money("base_price"),
     vatRate: integer("vat_rate"),
@@ -107,6 +113,10 @@ export const productChannelListings = pgTable(
     stock: integer("stock").notNull().default(0),
     commissionRate: numeric("commission_rate", { precision: 5, scale: 2 }),
     lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+    // Channel identifiers filled by catalog sync; n11/Hepsiburada write by merchantSku.
+    externalId: text("external_id"),
+    merchantSku: text("merchant_sku"),
+    listPrice: money("list_price"),
   },
   (t) => [uniqueIndex("listings_product_marketplace_uq").on(t.productId, t.marketplace)],
 );
@@ -131,6 +141,8 @@ export const orders = pgTable(
     cargoTrackingNumber: text("cargo_tracking_number"),
     cargoBarcode: text("cargo_barcode"),
     fastDelivery: boolean("fast_delivery").notNull().default(false),
+    // True when catalog sync took this order's quantities from master stock (given back on cancel).
+    stockApplied: boolean("stock_applied").notNull().default(false),
     invoiceNumber: text("invoice_number"),
     shipmentAddress: jsonb("shipment_address"),
     invoiceAddress: jsonb("invoice_address"),
@@ -225,6 +237,39 @@ export const pendingActions = pgTable(
     executedAt: timestamp("executed_at", { withTimezone: true }),
   },
   (t) => [index("pending_actions_tenant_status_idx").on(t.tenantId, t.status, t.createdAt)],
+);
+
+// Customer product questions read from the marketplaces (ADR 0020). Answers go out only through
+// the safety brake (ANSWER_QUESTION always waits for a human), never automatically.
+export const marketplaceQuestions = pgTable(
+  "marketplace_questions",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => marketplaceAccounts.id, { onDelete: "cascade" }),
+    marketplace: text("marketplace").notNull(),
+    externalId: text("external_id").notNull(),
+    text: text("text").notNull(),
+    productId: uuid("product_id").references(() => products.id, { onDelete: "set null" }),
+    productExternalId: text("product_external_id"),
+    productName: text("product_name"),
+    customerName: text("customer_name"),
+    status: text("status").notNull(), // WAITING | ANSWERED | CLOSED
+    answer: text("answer"),
+    // When the customer asked; marketplaces that give no date get the first time we saw it.
+    askedAt: timestamp("asked_at", { withTimezone: true }).notNull(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    // The approval-queue item holding the seller's answer, while it waits or after it ran.
+    pendingActionId: uuid("pending_action_id").references(() => pendingActions.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("questions_account_external_uq").on(t.accountId, t.externalId),
+    index("questions_tenant_status_idx").on(t.tenantId, t.status, t.askedAt),
+  ],
 );
 
 // Who changed what, per tenant (ADR 0016). Never holds secret values.

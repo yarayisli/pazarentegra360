@@ -56,6 +56,8 @@ export interface TenantAiContext {
   totalOrders: number;
   criticalStockThreshold: number;
   criticalStock: CriticalStockItem[];
+  /** Rule-based suggestions (services/suggestions.ts), added by the copilot route. */
+  suggestions?: { title: string; detail: string; items: string[] }[];
 }
 
 // Real figures for the copilot, scoped to one tenant. The model must not invent numbers.

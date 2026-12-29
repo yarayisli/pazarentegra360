@@ -11,6 +11,14 @@ import {
   type MarketplaceKey,
 } from "../api/marketplaceAccounts";
 
+const MISSING_HINT: Record<"trendyol" | "hepsiburada" | "n11", string> = {
+  trendyol: "Önce Satıcı ID, API Key ve API Secret girin.",
+  hepsiburada: "Önce Merchant ID ve Servis Anahtarı girin.",
+  n11: "Önce App Key ve App Secret girin.",
+};
+
+const statusDot = (connected: boolean) => `w-2 h-2 rounded-full ${connected ? "bg-emerald-500" : "bg-slate-300"}`;
+
 interface ApiSettingsAndSaasViewProps {
   credentials: MarketplaceCredentials;
   onUpdateCredentials: (newCreds: MarketplaceCredentials) => void;
@@ -60,23 +68,70 @@ export const ApiSettingsAndSaasView: React.FC<ApiSettingsAndSaasViewProps> = ({ 
     }
   };
 
+  // Saves the form, then makes one read-only API call to the marketplace (nothing is written there).
+  const runConnectionTest = async (key: "trendyol" | "hepsiburada" | "n11") => {
+    const saved = await saveAll();
+    const account = saved.find((a) => a.marketplace === key);
+    if (!account) throw new Error(MISSING_HINT[key]);
+    try {
+      const result = await testAccount(account.id);
+      const next = applyAccounts(formCreds, [{ ...account, status: result.status }]);
+      setFormCreds(next);
+      onUpdateCredentials(next);
+      return result.message;
+    } catch (err) {
+      const next = applyAccounts(formCreds, [{ ...account, status: "ERROR" }]);
+      setFormCreds(next);
+      onUpdateCredentials(next);
+      throw err;
+    }
+  };
+
   const handleTestTrendyolApi = async () => {
     setTestingConnection(true);
     setTestResult(null);
     try {
-      const saved = await saveAll();
-      const trendyol = saved.find((a) => a.marketplace === "trendyol");
-      if (!trendyol) throw new Error("Önce Satıcı ID, API Key ve API Secret girin.");
-      const result = await testAccount(trendyol.id);
-      const next = applyAccounts(formCreds, [{ ...trendyol, status: result.status }]);
-      setFormCreds(next);
-      onUpdateCredentials(next);
-      setTestResult({ success: true, message: result.message });
+      setTestResult({ success: true, message: await runConnectionTest("trendyol") });
     } catch (err) {
       setTestResult({ success: false, message: err instanceof Error ? err.message : "Bağlantı doğrulanamadı." });
     } finally {
       setTestingConnection(false);
     }
+  };
+
+  const [boxTests, setBoxTests] = useState<
+    Partial<Record<"hepsiburada" | "n11", { busy: boolean; success?: boolean; message?: string }>>
+  >({});
+  const handleTestBox = async (key: "hepsiburada" | "n11") => {
+    setBoxTests((prev) => ({ ...prev, [key]: { busy: true } }));
+    try {
+      const message = await runConnectionTest(key);
+      setBoxTests((prev) => ({ ...prev, [key]: { busy: false, success: true, message } }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Bağlantı doğrulanamadı.";
+      setBoxTests((prev) => ({ ...prev, [key]: { busy: false, success: false, message } }));
+    }
+  };
+
+  const boxFooter = (key: "hepsiburada" | "n11") => {
+    const state = boxTests[key];
+    return (
+      <div className="pt-2 space-y-2">
+        <button
+          onClick={() => handleTestBox(key)}
+          disabled={state?.busy}
+          className="w-full px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg text-xs transition-colors flex items-center justify-center space-x-1.5"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${state?.busy ? "animate-spin" : ""}`} />
+          <span>{state?.busy ? "Test Ediliyor..." : "Kaydet ve Bağlantıyı Test Et"}</span>
+        </button>
+        {state?.message && (
+          <p className={`text-[11px] font-bold ${state.success ? "text-emerald-700" : "text-red-700"}`}>
+            {state.message}
+          </p>
+        )}
+      </div>
+    );
   };
 
   const handleCopyWebhook = () => {
@@ -259,7 +314,10 @@ export const ApiSettingsAndSaasView: React.FC<ApiSettingsAndSaasViewProps> = ({ 
                     </div>
                     <h4 className="text-xs font-bold text-slate-900">Hepsiburada Merchant API</h4>
                   </div>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  <span
+                    className={statusDot(formCreds.hepsiburada.isConnected)}
+                    title={formCreds.hepsiburada.isConnected ? "Bağlı" : "Bağlı değil"}
+                  ></span>
                 </div>
                 <div className="space-y-2 text-xs">
                   <div>
@@ -290,6 +348,23 @@ export const ApiSettingsAndSaasView: React.FC<ApiSettingsAndSaasViewProps> = ({ 
                       className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs font-bold"
                     />
                   </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                      Entegratör Adı (User-Agent, isteğe bağlı)
+                    </label>
+                    <input
+                      type="text"
+                      value={formCreds.hepsiburada.integratorName ?? ""}
+                      onChange={(e) =>
+                        setFormCreds({
+                          ...formCreds,
+                          hepsiburada: { ...formCreds.hepsiburada, integratorName: e.target.value },
+                        })
+                      }
+                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs font-bold"
+                    />
+                  </div>
+                  {boxFooter("hepsiburada")}
                 </div>
               </div>
 
@@ -300,9 +375,12 @@ export const ApiSettingsAndSaasView: React.FC<ApiSettingsAndSaasViewProps> = ({ 
                     <div className="w-8 h-8 rounded-lg bg-red-100 flex items-center justify-center font-bold text-red-800 text-xs">
                       N11
                     </div>
-                    <h4 className="text-xs font-bold text-slate-900">N11 SOAP / REST API</h4>
+                    <h4 className="text-xs font-bold text-slate-900">N11 REST API</h4>
                   </div>
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                  <span
+                    className={statusDot(formCreds.n11.isConnected)}
+                    title={formCreds.n11.isConnected ? "Bağlı" : "Bağlı değil"}
+                  ></span>
                 </div>
                 <div className="space-y-2 text-xs">
                   <div>
@@ -333,6 +411,7 @@ export const ApiSettingsAndSaasView: React.FC<ApiSettingsAndSaasViewProps> = ({ 
                       className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs font-bold"
                     />
                   </div>
+                  {boxFooter("n11")}
                 </div>
               </div>
 

@@ -52,7 +52,7 @@ describe("schema migrations", () => {
     const res = await client.query<{ table_name: string }>(
       "select table_name from information_schema.columns where table_schema = 'public' and column_name = 'tenant_id'",
     );
-    expect(res.rows).toHaveLength(11);
+    expect(res.rows).toHaveLength(12);
   });
 });
 

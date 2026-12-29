@@ -15,8 +15,9 @@ export interface AuditEntry {
 const SECRET_KEYS = /(api_?key|api_?secret|secret|service_?key|app_?key|password|parola|token|authorization)/i;
 
 // Summaries should only hold field names, but "key=value" pairs for secret-looking keys are masked as a backstop.
+// The lookbehind makes a key start only where a word starts, so a long run of "-" can't make it backtrack.
 export function maskSecrets(text: string): string {
-  return text.replace(/([\w-]+)\s*[=:]\s*("[^"]*"|'[^']*'|\S+)/g, (m, key: string) =>
+  return text.replace(/(?<![\w-])([\w-]+)\s*[=:]\s*("[^"]*"|'[^']*'|\S+)/g, (m, key: string) =>
     SECRET_KEYS.test(key) ? `${key}=****` : m,
   );
 }

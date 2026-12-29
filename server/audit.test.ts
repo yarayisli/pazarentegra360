@@ -127,4 +127,11 @@ describe("maskSecrets", () => {
       "apiKey=**** store=Foo password=**** token=****",
     );
   });
+
+  it("stays fast on long runs of dashes and still masks keys after them", () => {
+    const text = `${"-".repeat(100_000)} apiKey=abc`;
+    const started = performance.now();
+    expect(maskSecrets(text)).toBe(`${"-".repeat(100_000)} apiKey=****`);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });

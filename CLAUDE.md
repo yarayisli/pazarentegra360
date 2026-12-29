@@ -30,10 +30,10 @@ server/config.ts       # çalışma zamanı yapılandırması; loadConfig() zod 
 server/logger.ts       # pino logger (testte sessiz); istekte req.log kullan, console.* kullanma
 server/routes/         # HTTP rotaları (her dosya bir createXRouter)
 server/middleware/     # requireAuth (oturum → req.auth.tenantId), requestContext, validate (zod), errorHandler
-server/services/       # iş mantığı (crypto.ts: AES-256-GCM, CREDENTIALS_ENCRYPTION_KEY; safetyGuard.ts + pendingActions.ts: güvenlik freni/onay kuyruğu, ADR 0015 — pazaryerine yazan her yeni işlem submitAction'dan geçer; audit.ts: recordAudit ile denetim kaydı, ADR 0016 — hassas yeni rotalar buraya yazar)
-server/integrations/   # <pazaryeri>/ altında adaptörler; types.ts (MarketplaceAdapter), registry.ts, mock/, contract.ts (ADR 0013), http.ts (ortak HTTP istemcisi, ADR 0014)
+server/services/       # iş mantığı (catalogSync.ts: ürün/sipariş senkronu ve kanallar arası stok, ADR 0019; questions.ts: müşteri soruları, AI/kural taslağı, yanıtı onay kuyruğuna koyma; suggestions.ts: kural tabanlı günlük öneriler, ADR 0020; accountAdapters.ts: kayıtlı hesaptan adaptör; crypto.ts: AES-256-GCM, CREDENTIALS_ENCRYPTION_KEY; safetyGuard.ts + pendingActions.ts: güvenlik freni/onay kuyruğu, ADR 0015 — pazaryerine yazan her yeni işlem submitAction'dan geçer; audit.ts: recordAudit ile denetim kaydı, ADR 0016 — hassas yeni rotalar buraya yazar)
+server/integrations/   # <pazaryeri>/ altında adaptörler; types.ts (MarketplaceAdapter), registry.ts, adapters.ts (gerçek adaptör kayıt defteri), mock/, contract.ts (ADR 0013), http.ts (ortak HTTP istemcisi, ADR 0014), testing/fakeMarketplaces.ts (testler için bellek içi Trendyol/n11/Hepsiburada API'leri, ADR 0019)
 server/db/             # Drizzle şeması (schema.ts), migrations/, seed.ts, cli.ts (#7)
-server/jobs/           # pg-boss iş kuyruğu: definitions.ts, registry.ts, queue.ts, worker.ts (#11)
+server/jobs/           # pg-boss iş kuyruğu: definitions.ts, registry.ts, queue.ts, worker.ts (#11); syncMarketplaces.ts her 15 dk bağlı hesapları senkronlar
 server/*.test.ts       # backend testleri
 src/                   # React uygulaması
   App.tsx              # tüm durum burada (ileride React Query'ye taşınacak, #13)
@@ -128,4 +128,6 @@ Merge yalnızca inceleyici ajan tarafından ve yalnızca CI yeşilken yapılır.
 ## Bilinen eksikler
 
 - `@types/react` kurulu değil, React bileşenleri tip kontrolünden tam geçmiyor.
+- Hepsiburada adaptörü resmi dokümandan doğrulanmadı (docs/pazaryerleri/hepsiburada.md); ilk canlı yazmadan önce kontrol edilmeli.
+- Katalog senkronu (ADR 0019): Trendyol'da 10.000+ ürün için `nextPageToken` yok, iptal/iade stoğu geri eklemiyor, sipariş durumu pazaryerine gönderilmiyor. Ürün ve sipariş dışındaki ekranlar hâlâ demo verisinde.
 - Mutabakat (`/api/orders/reconcile`) hâlâ sahte veri döner (#19). Olay deposu ve webhook logları artık veritabanında (#10).

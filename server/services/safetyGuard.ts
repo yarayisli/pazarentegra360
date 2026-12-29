@@ -8,6 +8,11 @@ export const DEFAULT_PRICE_DROP_THRESHOLD_PCT = 30;
 export interface StockPriceItem extends StockPriceUpdate {
   /** Price currently on the marketplace; without it a price change cannot be judged. */
   currentPrice?: number;
+  /**
+   * Set when a panel edit lowered master stock to 0: a rejection puts master stock back from
+   * `from` to `to`, if nothing changed it since. Never sent to the marketplace.
+   */
+  revert?: { productId: string; from: number; to: number };
 }
 
 export type OutboundAction =

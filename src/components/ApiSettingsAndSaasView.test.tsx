@@ -103,6 +103,46 @@ describe("ApiSettingsAndSaasView", () => {
     fireEvent.click(screen.getByText("API Bağlantısını Doğrula"));
     await waitFor(() => expect(screen.getByText(/Önce Satıcı ID/)).toBeTruthy());
   });
+
+  it("tests n11 from its own box and shows a rejected connection there", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: RequestInit = {}) => {
+        calls.push(`${init.method ?? "GET"} ${url}`);
+        if (url.endsWith("/test")) {
+          return json(
+            {
+              success: false,
+              error: { code: "CONNECTION_FAILED", message: "Pazaryeri kimlik bilgilerini reddetti (401)." },
+            },
+            502,
+          );
+        }
+        if (init.method === "POST") {
+          return json(
+            {
+              success: true,
+              account: { id: "n1", marketplace: "n11", storeName: "", status: "DISCONNECTED", config: {} },
+            },
+            201,
+          );
+        }
+        return json({ success: true, accounts: [] });
+      }),
+    );
+    const onUpdate = vi.fn();
+    const creds = { ...EMPTY_CREDENTIALS, n11: { ...EMPTY_CREDENTIALS.n11, appKey: "k", appSecret: "s" } };
+    render(<ApiSettingsAndSaasView credentials={creds} onUpdateCredentials={onUpdate} />);
+    const [hbButton, n11Button] = screen.getAllByText("Kaydet ve Bağlantıyı Test Et");
+    fireEvent.click(n11Button);
+    await screen.findByText(/reddetti \(401\)/);
+    expect(calls).toContain("POST /api/marketplace-accounts/n1/test");
+    expect(onUpdate.mock.calls.at(-1)?.[0].n11.isConnected).toBe(false);
+
+    fireEvent.click(hbButton);
+    await screen.findByText(/Önce Merchant ID/);
+  });
 });
 
 describe("clearLegacyCredentials", () => {

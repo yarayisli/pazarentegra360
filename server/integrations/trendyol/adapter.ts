@@ -132,7 +132,7 @@ const SETTLEMENT_KIND: Record<string, SettlementKind> = {
 };
 
 /** A DeductionInvoices row whose items are listed by the cargo invoice service. */
-export const isTrendyolCargoInvoice = (type: string) => /kargo fatura/i.test(type);
+export const isTrendyolCargoInvoice = (type: string) => type.toLocaleLowerCase("tr-TR").includes("kargo fatura");
 
 // WAITING_FOR_APPROVE: the answer is sent and waits for Trendyol's moderation.
 // UNANSWERED: the 3 business days passed; REPORTED/REJECTED can no longer be answered here.

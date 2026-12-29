@@ -1,9 +1,11 @@
-import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { logger } from "../logger";
 import {
+  marketplaceClaims,
   marketplaceQuestions,
   orderEvents,
+  orders,
   pendingActions,
   productChannelListings,
   products,
@@ -11,6 +13,7 @@ import {
 } from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
 import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
+import { externalIdToNumber } from "./externalIds";
 import { evaluateAction, type OutboundAction } from "./safetyGuard";
 
 // Safety brake workflow (ADR 0015): risky outbound actions wait here for a human decision.
@@ -79,7 +82,12 @@ async function execute(adapter: MarketplaceAdapter, action: OutboundAction): Pro
       return;
     }
     case "UPDATE_ORDER_STATUS": {
-      const update = { externalId: action.externalId, status: action.status, invoiceNumber: action.invoiceNumber };
+      const update = {
+        externalId: action.externalId,
+        status: action.status,
+        invoiceNumber: action.invoiceNumber,
+        lines: action.lines,
+      };
       await adapter.updateOrderStatus(update, { dryRun: true });
       await adapter.updateOrderStatus(update, { dryRun: false });
       return;
@@ -90,13 +98,52 @@ async function execute(adapter: MarketplaceAdapter, action: OutboundAction): Pro
       await adapter.answerQuestion(answer, { dryRun: false });
       return;
     }
+    case "CHANGE_CARGO_PROVIDER": {
+      const change = { externalId: action.externalId, cargoProvider: action.cargoProvider };
+      await adapter.changeCargoProvider(change, { dryRun: true });
+      await adapter.changeCargoProvider(change, { dryRun: false });
+      return;
+    }
+    case "SEND_INVOICE_LINK": {
+      const { externalId, orderNumber, url, invoiceNumber, invoiceDate } = action;
+      const invoice = { externalId, orderNumber, url, invoiceNumber, invoiceDate };
+      await adapter.sendInvoiceLink(invoice, { dryRun: true });
+      await adapter.sendInvoiceLink(invoice, { dryRun: false });
+      return;
+    }
+    case "CANCEL_ORDER_LINES": {
+      const cancel = { externalId: action.externalId, lines: action.lines, reason: action.reason };
+      await adapter.cancelOrderLines(cancel, { dryRun: true });
+      await adapter.cancelOrderLines(cancel, { dryRun: false });
+      return;
+    }
+    case "APPROVE_CLAIM": {
+      const approval = { externalId: action.externalId, lineIds: action.lineIds };
+      await adapter.approveClaim(approval, { dryRun: true });
+      await adapter.approveClaim(approval, { dryRun: false });
+      return;
+    }
   }
 }
+
+const ORDER_ACTIONS = new Set([
+  "UPDATE_ORDER_STATUS",
+  "CHANGE_CARGO_PROVIDER",
+  "SEND_INVOICE_LINK",
+  "CANCEL_ORDER_LINES",
+]);
+
+const ORDER_ACTION_LABEL: Record<string, string> = {
+  CHANGE_CARGO_PROVIDER: "Kargo firması değişikliği",
+  SEND_INVOICE_LINK: "Fatura linki gönderimi",
+  CANCEL_ORDER_LINES: "Sipariş ürünü iptali",
+};
 
 // Order status actions leave a trace in the append-only event store.
 async function recordOrderEvent(db: AnyDb, row: PendingActionRow, outcome: string, userId: string | null) {
   const action = row.payload as OutboundAction;
-  if (action.type !== "UPDATE_ORDER_STATUS") return;
+  if (!ORDER_ACTIONS.has(action.type) || !("orderNumber" in action)) return;
+  const label = ORDER_ACTION_LABEL[action.type];
   await db
     .insert(orderEvents)
     .values({
@@ -105,10 +152,15 @@ async function recordOrderEvent(db: AnyDb, row: PendingActionRow, outcome: strin
       orderNumber: action.orderNumber,
       marketplace: row.marketplace,
       fromStatus: "None",
-      toStatus: action.status,
+      toStatus:
+        action.type === "UPDATE_ORDER_STATUS"
+          ? action.status
+          : action.type === "CANCEL_ORDER_LINES"
+            ? "Cancelled"
+            : "None",
       eventSource: "USER_ACTION",
       idempotencyKey: `pending-action:${row.id}:${outcome}`,
-      description: `Onay kuyruğu kararı: ${outcome}`,
+      description: label ? `${label} — onay kuyruğu kararı: ${outcome}` : `Onay kuyruğu kararı: ${outcome}`,
       operatorName: userId,
       payloadSnapshot: { pendingActionId: row.id },
     })
@@ -161,6 +213,101 @@ async function recordQuestionAnswered(db: AnyDb, row: PendingActionRow) {
     );
 }
 
+// What the marketplace accepted shows on the stored order until the next sync reads it back.
+async function recordOrderOperation(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "UPDATE_ORDER_STATUS" && action.type !== "SEND_INVOICE_LINK") return;
+  const where = and(
+    eq(orders.tenantId, row.tenantId),
+    eq(orders.marketplace, row.marketplace),
+    eq(orders.externalId, externalIdToNumber(action.externalId)),
+  );
+  if (action.type === "UPDATE_ORDER_STATUS") {
+    const set: Partial<typeof orders.$inferInsert> = { packageStatus: action.status };
+    if (action.invoiceNumber) set.invoiceNumber = action.invoiceNumber;
+    await db.update(orders).set(set).where(where);
+  } else if (action.type === "SEND_INVOICE_LINK") {
+    const set: Partial<typeof orders.$inferInsert> = { invoiceLink: action.url };
+    if (action.invoiceNumber) set.invoiceNumber = action.invoiceNumber;
+    await db.update(orders).set(set).where(where);
+  }
+  // Cargo changes and cancellations are read back by the next sync (Trendyol: "check the package
+  // after changing the cargo provider"; a cancelled package gives its stock back there, ADR 0019).
+}
+
+// An approved return is marked accepted; when the seller asked for it, the returned items go back
+// into master stock exactly once and are pushed to the channels by the next sync.
+async function recordClaimApproved(db: AnyDb, row: PendingActionRow) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "APPROVE_CLAIM" || !row.accountId) return;
+  const now = new Date();
+  const scope = and(
+    eq(marketplaceClaims.tenantId, row.tenantId),
+    eq(marketplaceClaims.accountId, row.accountId),
+    eq(marketplaceClaims.externalId, action.externalId),
+  );
+  await db.update(marketplaceClaims).set({ status: "ACCEPTED", updatedAt: now }).where(scope);
+  if (!action.restock) return;
+  const [claimed] = await db
+    .update(marketplaceClaims)
+    .set({ restockedAt: now })
+    .where(and(scope, isNull(marketplaceClaims.restockedAt)))
+    .returning({ lines: marketplaceClaims.lines });
+  if (!claimed) return;
+  const approved = new Set(action.lineIds);
+  for (const line of claimed.lines as {
+    lineId: string;
+    barcode?: string;
+    merchantSku?: string;
+    productExternalId?: string;
+    quantity: number;
+  }[]) {
+    if (!approved.has(line.lineId)) continue;
+    const productId = await findProductId(db, row.tenantId, row.marketplace, line);
+    if (!productId) continue;
+    await db
+      .update(products)
+      .set({ totalStock: sql`${products.totalStock} + ${line.quantity}`, stockPushDue: true })
+      .where(and(eq(products.id, productId), eq(products.tenantId, row.tenantId)));
+  }
+}
+
+async function findProductId(
+  db: AnyDb,
+  tenantId: string,
+  marketplace: string,
+  line: { barcode?: string; merchantSku?: string; productExternalId?: string },
+): Promise<string | null> {
+  if (line.barcode) {
+    const [p] = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.tenantId, tenantId), eq(products.barcode, line.barcode)));
+    if (p) return p.id;
+  }
+  if (line.productExternalId) {
+    const [l] = await db
+      .select({ id: productChannelListings.productId })
+      .from(productChannelListings)
+      .where(
+        and(
+          eq(productChannelListings.tenantId, tenantId),
+          eq(productChannelListings.marketplace, marketplace),
+          eq(productChannelListings.externalId, line.productExternalId),
+        ),
+      );
+    if (l) return l.id;
+  }
+  if (line.merchantSku) {
+    const found = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.tenantId, tenantId), eq(products.sku, line.merchantSku)));
+    if (found.length === 1) return found[0].id;
+  }
+  return null;
+}
+
 async function runAndFinish(
   db: AnyDb,
   row: PendingActionRow,
@@ -184,6 +331,8 @@ async function runAndFinish(
     try {
       await recordListingUpdates(db, row);
       await recordQuestionAnswered(db, row);
+      await recordOrderOperation(db, row);
+      await recordClaimApproved(db, row);
       await recordOrderEvent(db, row, "EXECUTED", userId);
     } catch (err) {
       logger.error({ err, pendingActionId: row.id }, "bookkeeping after an executed action failed");

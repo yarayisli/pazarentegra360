@@ -1,4 +1,4 @@
-import type { StockPriceUpdate } from "../integrations/types";
+import type { CancelReason, OrderLineRef, StockPriceUpdate } from "../integrations/types";
 import type { PackageStatus } from "../../src/types";
 
 // Pure risk rules for outbound marketplace writes (ADR 0015). No I/O here.
@@ -23,8 +23,27 @@ export type OutboundAction =
       orderNumber: string;
       status: PackageStatus;
       invoiceNumber?: string;
+      lines?: OrderLineRef[];
     }
-  | { type: "ANSWER_QUESTION"; externalId: string; answer: string };
+  | { type: "ANSWER_QUESTION"; externalId: string; answer: string }
+  | { type: "CHANGE_CARGO_PROVIDER"; externalId: string; orderNumber: string; cargoProvider: string }
+  | {
+      type: "SEND_INVOICE_LINK";
+      externalId: string;
+      orderNumber: string;
+      url: string;
+      invoiceNumber?: string;
+      invoiceDate?: number;
+    }
+  | { type: "CANCEL_ORDER_LINES"; externalId: string; orderNumber: string; lines: OrderLineRef[]; reason: CancelReason }
+  | {
+      type: "APPROVE_CLAIM";
+      externalId: string;
+      orderNumber: string;
+      lineIds: string[];
+      /** Add the returned items back to master stock once the marketplace accepts the approval. */
+      restock: boolean;
+    };
 
 export type GuardDecision = { decision: "ALLOW" } | { decision: "REQUIRE_APPROVAL"; reason: string };
 
@@ -55,5 +74,13 @@ export function evaluateAction(action: OutboundAction, opts: GuardOptions = {}):
         : { decision: "ALLOW" };
     case "ANSWER_QUESTION":
       return { decision: "REQUIRE_APPROVAL", reason: "Müşteriye mesaj gönderimi" };
+    case "CHANGE_CARGO_PROVIDER":
+      return { decision: "ALLOW" };
+    case "SEND_INVOICE_LINK":
+      return { decision: "REQUIRE_APPROVAL", reason: `Müşteriye fatura gönderimi: ${action.orderNumber}` };
+    case "CANCEL_ORDER_LINES":
+      return { decision: "REQUIRE_APPROVAL", reason: `Sipariş ürünü iptali: ${action.orderNumber}` };
+    case "APPROVE_CLAIM":
+      return { decision: "REQUIRE_APPROVAL", reason: `İade onayı (müşteriye para iadesi): ${action.orderNumber}` };
   }
 }

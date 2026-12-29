@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import {
   marketplaceAccounts,
@@ -10,6 +9,9 @@ import {
   productChannelListings,
   products,
 } from "../db/schema";
+import { syncClaims, type ClaimSyncResult } from "./claims";
+import { externalIdToNumber } from "./externalIds";
+import { syncSettlements, type SettlementSyncResult } from "./settlements";
 import { syncQuestions, type QuestionSyncResult } from "./questions";
 import { describeMarketplaceError } from "../integrations/describeError";
 import type { MarketplaceAdapter, MarketplaceCode, MarketplaceOrder } from "../integrations/types";
@@ -50,10 +52,7 @@ export interface SyncAccount {
 const toDb = (n: number | undefined) => (n === undefined ? null : String(n));
 
 /** orders.external_id is a bigint: numeric ids stay as-is, others get a stable 48-bit hash. */
-export function externalIdToNumber(externalId: string): number {
-  if (/^\d+$/.test(externalId) && Number.isSafeInteger(Number(externalId))) return Number(externalId);
-  return parseInt(createHash("sha256").update(externalId).digest("hex").slice(0, 12), 16);
-}
+export { externalIdToNumber };
 
 async function loadProductIndex(db: AnyDb, tenantId: string) {
   const rows = await db
@@ -241,7 +240,12 @@ async function upsertOrder(
 ): Promise<UpsertOutcome> {
   const externalId = externalIdToNumber(order.externalId);
   const [existing] = await db
-    .select({ id: orders.id, status: orders.packageStatus, stockApplied: orders.stockApplied })
+    .select({
+      id: orders.id,
+      status: orders.packageStatus,
+      stockApplied: orders.stockApplied,
+      accountId: orders.accountId,
+    })
     .from(orders)
     .where(
       and(
@@ -265,6 +269,8 @@ async function upsertOrder(
   });
 
   if (existing) {
+    // Orders stored before ADR 0021 learn their account and line ids, so order operations can find them.
+    if (!existing.accountId) await backfillOrder(db, account, existing.id, order);
     if (existing.status === order.status) return { kind: "UNCHANGED" };
     // A cancellation gives back the stock this order took (returns are restocked by hand).
     const restock = existing.stockApplied && order.status === "Cancelled";
@@ -300,6 +306,7 @@ async function upsertOrder(
       cargoTrackingNumber: order.cargoTrackingNumber || null,
       orderDate: new Date(order.createdAt),
       stockApplied: takesStock,
+      accountId: account.id,
     })
     .onConflictDoNothing()
     .returning({ id: orders.id });
@@ -315,11 +322,39 @@ async function upsertOrder(
         quantity: l.quantity,
         price: String(l.price),
         currencyCode: order.currencyCode,
+        lineId: lineIdToNumber(l.lineId),
+        commissionRate: l.commissionRate === undefined ? null : String(l.commissionRate),
       })),
     );
   }
   await db.insert(orderEvents).values(event(row.id, "None")).onConflictDoNothing();
   return { kind: "CREATED" };
+}
+
+const lineIdToNumber = (lineId: string | undefined) =>
+  lineId && /^\d+$/.test(lineId) && Number.isSafeInteger(Number(lineId)) ? Number(lineId) : null;
+
+async function backfillOrder(db: AnyDb, account: SyncAccount, orderId: string, order: MarketplaceOrder) {
+  await db.update(orders).set({ accountId: account.id }).where(eq(orders.id, orderId));
+  const stored = await db
+    .select({ id: orderLines.id, barcode: orderLines.barcode, merchantSku: orderLines.merchantSku })
+    .from(orderLines)
+    .where(and(eq(orderLines.orderId, orderId), isNull(orderLines.lineId)));
+  const taken = new Set<string>();
+  for (const l of order.lines) {
+    const lineId = lineIdToNumber(l.lineId);
+    if (lineId === null) continue;
+    const match = stored.find(
+      (s) =>
+        !taken.has(s.id) && (s.barcode ?? "") === (l.barcode || "") && (s.merchantSku ?? "") === (l.merchantSku || ""),
+    );
+    if (!match) continue;
+    taken.add(match.id);
+    await db
+      .update(orderLines)
+      .set({ lineId, commissionRate: l.commissionRate === undefined ? null : String(l.commissionRate) })
+      .where(eq(orderLines.id, match.id));
+  }
 }
 
 export interface PushResult {
@@ -586,10 +621,14 @@ export interface AccountSyncSummary {
   questions?: QuestionSyncResult;
   /** Question read failed; kept apart so it never fails the catalog/order sync. */
   questionsError?: string;
+  claims?: ClaimSyncResult;
+  claimsError?: string;
+  settlements?: SettlementSyncResult;
+  settlementsError?: string;
   error?: string;
 }
 
-export type SyncScope = "all" | "products" | "orders" | "questions";
+export type SyncScope = "all" | "products" | "orders" | "questions" | "claims" | "settlements";
 
 /** Full sync of one account: catalog, orders, then pushes master stock that channels don't have yet. */
 export async function syncAccount(
@@ -618,6 +657,21 @@ export async function syncAccount(
         summary.questions = await syncQuestions(db, target, adapter, opts.now);
       } catch (err) {
         summary.questionsError = describeMarketplaceError(err);
+      }
+    }
+    // Returns and settlements are read only; like questions, a failure never fails the sync.
+    if (scope === "all" || scope === "claims") {
+      try {
+        summary.claims = await syncClaims(db, target, adapter, opts.now);
+      } catch (err) {
+        summary.claimsError = describeMarketplaceError(err);
+      }
+    }
+    if (scope === "all" || scope === "settlements") {
+      try {
+        summary.settlements = await syncSettlements(db, target, adapter, opts.now);
+      } catch (err) {
+        summary.settlementsError = describeMarketplaceError(err);
       }
     }
     await db.update(marketplaceAccounts).set({ lastSyncError: null }).where(eq(marketplaceAccounts.id, account.id));

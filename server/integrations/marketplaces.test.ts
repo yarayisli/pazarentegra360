@@ -5,18 +5,31 @@ import { runAdapterContractTests } from "./contract";
 import { describeMarketplaceError } from "./describeError";
 import { createHepsiburadaAdapter, HB_LISTING_SIT_URL, mapHepsiburadaStatus } from "./hepsiburada/adapter";
 import { MarketplaceHttpError, MarketplaceTimeoutError } from "./http";
-import { createN11Adapter, mapN11Status, n11Date, N11SoapError, N11TaskRejectedError } from "./n11/adapter";
+import {
+  createN11Adapter,
+  mapN11Status,
+  n11Date,
+  N11SoapError,
+  N11TaskRejectedError,
+  parseN11Date,
+} from "./n11/adapter";
 import { decodeXml, escapeXml, soapEnvelope, stripPrefixes, xmlBlocks, xmlText } from "./n11/soap";
 import {
   createFakeMarketplaces,
   FAKE_CREDENTIALS,
   fakeClock,
+  fakeLineId,
   order,
   product,
   question,
   type FakeMarketplaces,
 } from "./testing/fakeMarketplaces";
-import { createTrendyolAdapter, mapTrendyolStatus, TRENDYOL_STAGE_URL } from "./trendyol/adapter";
+import {
+  createTrendyolAdapter,
+  mapTrendyolStatus,
+  TRENDYOL_SETTLEMENT_WINDOW_MS,
+  TRENDYOL_STAGE_URL,
+} from "./trendyol/adapter";
 import { AdapterNotRegisteredError, NotSupportedError } from "./types";
 
 const seeded = () =>
@@ -150,10 +163,14 @@ describe("trendyol adapter", () => {
     expect(() => createTrendyolAdapter({ supplierId: "1" })).toThrow(AdapterConfigError);
   });
 
-  it("does not support order status writes yet", async () => {
-    await expect(
-      trendyol().updateOrderStatus({ externalId: "1", status: "Picking" }, { dryRun: false }),
-    ).rejects.toBeInstanceOf(NotSupportedError);
+  it("accepts only Picking and Invoiced package updates, with the package lines", async () => {
+    const a = trendyol();
+    await expect(a.updateOrderStatus({ externalId: "1001", status: "Shipped" }, { dryRun: false })).rejects.toThrow(
+      /Hazırlanıyor/,
+    );
+    await expect(a.updateOrderStatus({ externalId: "1001", status: "Picking" }, { dryRun: false })).rejects.toThrow(
+      /satırları zorunlu/,
+    );
   });
 
   it("lists customer questions of the last two weeks with the seller id as supplierId", async () => {
@@ -344,7 +361,311 @@ describe("n11 product questions (SOAP)", () => {
   });
 });
 
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 11, 18);
+const sid = FAKE_CREDENTIALS.trendyol.supplierId;
+
+describe("trendyol order operations", () => {
+  it("reads line ids and notifies Picking then Invoiced for the whole package", async () => {
+    const fake = seeded();
+    const a = trendyol(fake);
+    const [o] = (await a.fetchOrders()).items;
+    expect(o.lines[0].lineId).toBe(String(fakeLineId("1001", 0)));
+    const lines = o.lines.map((l) => ({ lineId: l.lineId!, quantity: l.quantity }));
+    await a.updateOrderStatus({ externalId: o.externalId, status: "Picking", lines }, { dryRun: false });
+    const [put] = fake.writes("trendyol");
+    expect(put.method).toBe("PUT");
+    expect(put.url.pathname).toBe(`/integration/order/sellers/${sid}/shipment-packages/1001`);
+    expect(put.body).toEqual({
+      lines: [{ lineId: fakeLineId("1001", 0), quantity: 1 }],
+      params: {},
+      status: "Picking",
+    });
+    await a.updateOrderStatus(
+      { externalId: o.externalId, status: "Invoiced", invoiceNumber: "EME2026000000001", lines },
+      { dryRun: false },
+    );
+    expect(fake.writes("trendyol")[1].body).toMatchObject({ params: { invoiceNumber: "EME2026000000001" } });
+    expect(fake.trendyol.orders[0].status).toBe("Invoiced");
+  });
+
+  it("changes the cargo provider only to a documented code", async () => {
+    const fake = seeded();
+    const a = trendyol(fake);
+    await expect(a.changeCargoProvider({ externalId: "1001", cargoProvider: "MNGMP" })).rejects.toThrow(/tanınmıyor/);
+    expect(fake.writes("trendyol")).toHaveLength(0);
+    await a.changeCargoProvider({ externalId: "1001", cargoProvider: "ARASMP" });
+    const [put] = fake.writes("trendyol");
+    expect(put.url.pathname).toBe(`/integration/order/sellers/${sid}/shipment-packages/1001/cargo-providers`);
+    expect(put.body).toEqual({ cargoProvider: "ARASMP" });
+  });
+
+  it("sends an invoice link once and checks the invoice number format", async () => {
+    const fake = seeded();
+    const a = trendyol(fake);
+    const invoice = { externalId: "1001", orderNumber: "ORD-1", url: "https://fatura.example/1001.pdf" };
+    await expect(a.sendInvoiceLink({ ...invoice, url: "http://fatura.example/1.pdf" })).rejects.toThrow(/https/);
+    await expect(a.sendInvoiceLink({ ...invoice, invoiceNumber: "ABC123" })).rejects.toThrow(/16 karakter/);
+    await a.sendInvoiceLink({ ...invoice, invoiceNumber: "ABC2026000000001", invoiceDate: NOW });
+    expect(fake.writes("trendyol")[0].body).toEqual({
+      invoiceLink: invoice.url,
+      shipmentPackageId: 1001,
+      invoiceNumber: "ABC2026000000001",
+      invoiceDateTime: NOW,
+    });
+    expect(fake.trendyol.invoiceLinks["1001"]).toBe(invoice.url);
+    await expect(a.sendInvoiceLink(invoice)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("cancels package lines as unsupplied with the documented reason id", async () => {
+    const fake = seeded();
+    const a = trendyol(fake);
+    await a.cancelOrderLines({
+      externalId: "1001",
+      lines: [{ lineId: String(fakeLineId("1001", 0)), quantity: 1 }],
+      reason: "OUT_OF_STOCK",
+    });
+    const [put] = fake.writes("trendyol");
+    expect(put.url.pathname).toBe(`/integration/order/sellers/${sid}/shipment-packages/1001/items/unsupplied`);
+    expect(put.body).toEqual({ lines: [{ lineId: fakeLineId("1001", 0), quantity: 1 }], reasonId: 500 });
+    expect(fake.trendyol.orders[0].status).toBe("Cancelled");
+  });
+
+  it("lists claims with one line per returned item and approves the waiting ones", async () => {
+    const fake = createFakeMarketplaces({
+      trendyol: {
+        claims: [
+          {
+            id: "c-1",
+            orderNumber: "ORD-1",
+            status: "WaitingInAction",
+            createdAt: NOW - DAY,
+            reason: "Beden uymadı",
+            items: [
+              { id: "ci-1", barcode: "8690000000001", sku: "SKU-1", name: "Ürün 1" },
+              { id: "ci-2", barcode: "8690000000001", sku: "SKU-1", name: "Ürün 1" },
+            ],
+          },
+        ],
+      },
+    });
+    const a = trendyol(fake);
+    const { items } = await a.fetchClaims();
+    expect(items).toEqual([
+      expect.objectContaining({
+        externalId: "c-1",
+        orderNumber: "ORD-1",
+        status: "WAITING",
+        rawStatus: "WaitingInAction",
+      }),
+    ]);
+    expect(items[0].lines.map((l) => [l.lineId, l.barcode, l.quantity])).toEqual([
+      ["ci-1", "8690000000001", 1],
+      ["ci-2", "8690000000001", 1],
+    ]);
+    await a.approveClaim({ externalId: "c-1", lineIds: ["ci-1", "ci-2"] });
+    const [put] = fake.writes("trendyol");
+    expect(put.url.pathname).toBe(`/integration/order/sellers/${sid}/claims/c-1/items/approve`);
+    expect(put.body).toEqual({ claimLineItemIdList: ["ci-1", "ci-2"], params: {} });
+    expect((await a.fetchClaims()).items[0].status).toBe("ACCEPTED");
+  });
+
+  it("reads settlements, then deduction invoices with cargo invoices itemized, within 15 days", async () => {
+    const fake = createFakeMarketplaces({
+      trendyol: {
+        settlements: [
+          {
+            id: "s1",
+            transactionType: "Sale",
+            orderNumber: "ORD-1",
+            barcode: "8690000000001",
+            shipmentPackageId: 1001,
+            debt: 0,
+            credit: 200,
+            commissionRate: 15,
+            commissionAmount: 30,
+            sellerRevenue: 170,
+            transactionDate: NOW - DAY,
+          },
+        ],
+        deductions: [
+          { id: "INV-K1", transactionType: "Kargo Fatura", debt: 45, credit: 0, transactionDate: NOW - DAY },
+          {
+            id: "INV-P1",
+            transactionType: "Platform Hizmet Bedeli",
+            description: "Aralık",
+            debt: 12,
+            credit: 0,
+            transactionDate: NOW - DAY,
+          },
+        ],
+        cargoInvoices: {
+          "INV-K1": [
+            {
+              parcelUniqueId: 77,
+              orderNumber: "ORD-1",
+              amount: 45,
+              desi: 2,
+              shipmentPackageType: "Gönderi Kargo Bedeli",
+            },
+          ],
+        },
+      },
+    });
+    const a = trendyol(fake);
+    await expect(a.fetchSettlements({ from: NOW - TRENDYOL_SETTLEMENT_WINDOW_MS - 1, to: NOW })).rejects.toThrow(
+      /15 günlük/,
+    );
+    const first = await a.fetchSettlements({ from: NOW - 10 * DAY, to: NOW });
+    expect(first.items).toEqual([
+      expect.objectContaining({
+        externalId: "s1",
+        kind: "SALE",
+        orderNumber: "ORD-1",
+        packageExternalId: "1001",
+        amount: 200,
+        commissionRate: 15,
+        commissionAmount: 30,
+        sellerRevenue: 170,
+      }),
+    ]);
+    const req = fake.requests[0];
+    expect(req.url.pathname).toBe(`/integration/finance/che/sellers/${sid}/settlements`);
+    expect(req.url.searchParams.get("transactionTypes")).toContain("Sale");
+    expect(first.nextCursor).toBe("d:0");
+    const second = await a.fetchSettlements({ from: NOW - 10 * DAY, to: NOW, cursor: first.nextCursor });
+    expect(second.nextCursor).toBeUndefined();
+    expect(second.items.map((i) => [i.kind, i.type, i.orderNumber, i.amount])).toEqual([
+      ["DEDUCTION", "Kargo Fatura", undefined, -45],
+      ["CARGO", "Gönderi Kargo Bedeli", "ORD-1", -45],
+      ["DEDUCTION", "Platform Hizmet Bedeli", undefined, -12],
+    ]);
+    expect(fake.requests[1].url.searchParams.get("transactionType")).toBe("DeductionInvoices");
+    expect(fake.requests[2].url.pathname).toBe(`/integration/finance/che/sellers/${sid}/cargo-invoice/INV-K1/items`);
+    expect(fake.writes("trendyol")).toHaveLength(0);
+  });
+});
+
+describe("n11 order operations", () => {
+  it("approves Created lines as Picking and reads line ids and the effective commission rate", async () => {
+    const fake = createFakeMarketplaces({
+      n11: {
+        orders: [
+          order(1, {
+            lines: [
+              {
+                barcode: "8690000000001",
+                sku: "SKU-1",
+                name: "Ürün 1",
+                quantity: 1,
+                price: 101,
+                commissionRate: 18,
+                campaignCommissionRate: 3,
+              },
+            ],
+          }),
+        ],
+      },
+    });
+    const a = n11(fake);
+    const [o] = (await a.fetchOrders()).items;
+    expect(o.lines[0]).toMatchObject({ lineId: String(fakeLineId("1001", 0)), commissionRate: 15 });
+    await expect(a.updateOrderStatus({ externalId: "1001", status: "Invoiced", lines: [] })).rejects.toThrow(/Picking/);
+    await a.updateOrderStatus({
+      externalId: "1001",
+      status: "Picking",
+      lines: [{ lineId: o.lines[0].lineId!, quantity: 1 }],
+    });
+    const [put] = fake.writes("n11");
+    expect(put.method).toBe("PUT");
+    expect(put.url.pathname).toBe("/rest/order/v1/update");
+    expect(put.body).toEqual({ lines: [{ lineId: fakeLineId("1001", 0) }], status: "Picking" });
+    expect(fake.n11.orders[0].status).toBe("Picking");
+    // A line that is no longer Created comes back as a failure.
+    await expect(
+      a.updateOrderStatus({
+        externalId: "1001",
+        status: "Picking",
+        lines: [{ lineId: o.lines[0].lineId!, quantity: 1 }],
+      }),
+    ).rejects.toThrow(/reddedildi/);
+  });
+
+  it("sends the invoice link over the SellerInvoiceService SOAP endpoint", async () => {
+    const fake = seeded();
+    const a = n11(fake);
+    await expect(
+      a.sendInvoiceLink({ externalId: "1001", orderNumber: "ORD-1", url: "https://f.example/fatura" }),
+    ).rejects.toThrow(/pdf/);
+    await a.sendInvoiceLink({
+      externalId: "1001",
+      orderNumber: "ORD-1",
+      url: "https://f.example/fatura.pdf",
+    });
+    const [post] = fake.writes("n11");
+    expect(post.url.href).toBe("https://api.n11.com/ws/sellerInvoiceService/");
+    expect(String(post.body)).toContain("<sch:SaveLinkSellerInvoiceRequest>");
+    expect(String(post.body)).not.toContain("<invoiceNumber>");
+    expect(post.headers.appkey).toBeUndefined();
+    expect(fake.n11.invoiceLinks["ORD-1"]).toBe("https://f.example/fatura.pdf");
+  });
+
+  it("lists claims over ReturnService and approves a requested one", async () => {
+    const fake = createFakeMarketplaces({
+      n11: {
+        claims: [
+          {
+            id: "71",
+            orderNumber: "ORD-1",
+            status: "REQUESTED",
+            createdAt: Date.UTC(2026, 11, 16),
+            reason: "Ürün hasarlı",
+            items: [
+              { id: "71", barcode: "", sku: "", name: "Ürün 1", productId: "1" },
+              { id: "71", barcode: "", sku: "", name: "Ürün 1", productId: "1" },
+            ],
+          },
+        ],
+      },
+    });
+    const a = n11(fake);
+    const { items } = await a.fetchClaims();
+    expect(items).toEqual([
+      expect.objectContaining({ externalId: "71", status: "WAITING", rawStatus: "REQUESTED", reason: "Ürün hasarlı" }),
+    ]);
+    expect(items[0].lines).toEqual([expect.objectContaining({ lineId: "71", productExternalId: "1", quantity: 2 })]);
+    expect(items[0].createdAt).toBe(Date.UTC(2026, 11, 16));
+    expect(fake.writes("n11")).toHaveLength(0);
+    await a.approveClaim({ externalId: "71", lineIds: ["71"] });
+    expect(fake.writes("n11")[0].url.pathname).toBe("/ws/returnService/");
+    expect(fake.n11.claims[0].status).toBe("APPROVED");
+    await expect(a.approveClaim({ externalId: "71", lineIds: ["71"] })).rejects.toBeInstanceOf(N11SoapError);
+  });
+
+  it("parses n11 dates and has no settlement, cargo change or cancel-only service", async () => {
+    expect(parseN11Date("16/12/2026")).toBe(Date.UTC(2026, 11, 15, 21));
+    expect(parseN11Date("bozuk")).toBe(0);
+    const a = n11();
+    await expect(a.fetchSettlements()).rejects.toBeInstanceOf(NotSupportedError);
+    await expect(a.changeCargoProvider({ externalId: "1", cargoProvider: "X" })).rejects.toBeInstanceOf(
+      NotSupportedError,
+    );
+    await expect(a.cancelOrderLines({ externalId: "1", lines: [], reason: "OUT_OF_STOCK" })).rejects.toBeInstanceOf(
+      NotSupportedError,
+    );
+  });
+});
+
 describe("hepsiburada adapter", () => {
+  it("supports no order operations until its documentation is verified", async () => {
+    const a = hepsiburada();
+    await expect(a.updateOrderStatus({ externalId: "1", status: "Picking" })).rejects.toBeInstanceOf(NotSupportedError);
+    await expect(
+      a.sendInvoiceLink({ externalId: "1", orderNumber: "1", url: "https://x.example/f.pdf" }),
+    ).rejects.toBeInstanceOf(NotSupportedError);
+    await expect(a.approveClaim({ externalId: "1", lineIds: [] })).rejects.toBeInstanceOf(NotSupportedError);
+  });
+
   it("lists with offset/limit on the listing host using Basic merchantId:serviceKey", async () => {
     const fake = seeded();
     const a = hepsiburada(fake);

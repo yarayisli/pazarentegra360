@@ -108,5 +108,37 @@ export function createMockAdapter(options: MockAdapterOptions = {}): Marketplace
       require("fetchSettlements");
       return paginate(settlements, query);
     },
+    async changeCargoProvider(change, opts = {}) {
+      require("changeCargoProvider");
+      const dryRun = opts.dryRun === true;
+      if (!dryRun) {
+        const o = orders.find((x) => x.externalId === change.externalId);
+        if (o) o.cargoProviderName = change.cargoProvider;
+      }
+      return { dryRun, applied: !dryRun };
+    },
+    async sendInvoiceLink(_invoice, opts = {}) {
+      require("sendInvoiceLink");
+      const dryRun = opts.dryRun === true;
+      return { dryRun, applied: !dryRun };
+    },
+    async cancelOrderLines(cancel, opts = {}) {
+      require("cancelOrderLines");
+      const dryRun = opts.dryRun === true;
+      if (!dryRun) {
+        const o = orders.find((x) => x.externalId === cancel.externalId);
+        if (o) o.status = "Cancelled";
+      }
+      return { dryRun, applied: !dryRun };
+    },
+    async approveClaim(approval, opts = {}) {
+      require("approveClaim");
+      const dryRun = opts.dryRun === true;
+      if (!dryRun) {
+        const c = claims.find((x) => x.externalId === approval.externalId);
+        if (c) c.status = "ACCEPTED";
+      }
+      return { dryRun, applied: !dryRun };
+    },
   };
 }

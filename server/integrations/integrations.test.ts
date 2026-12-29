@@ -63,8 +63,18 @@ describe("mock adapter", () => {
 
   it("serves claims and settlements", async () => {
     const a = createMockAdapter({
-      claims: [{ externalId: "c1", orderNumber: "N1", status: "Created", reason: "x", createdAt: 1 }],
-      settlements: [{ externalId: "s1", type: "Sale", amount: 1, currencyCode: "TRY", date: 1 }],
+      claims: [
+        {
+          externalId: "c1",
+          orderNumber: "N1",
+          status: "WAITING",
+          rawStatus: "Created",
+          reason: "x",
+          createdAt: 1,
+          lines: [],
+        },
+      ],
+      settlements: [{ externalId: "s1", kind: "SALE", type: "Sale", amount: 1, currencyCode: "TRY", date: 1 }],
     });
     expect((await a.fetchClaims()).items).toHaveLength(1);
     expect((await a.fetchSettlements()).items).toHaveLength(1);

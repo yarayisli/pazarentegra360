@@ -17,8 +17,14 @@ import {
 } from "../common";
 import type {
   AdapterMethod,
+  ClaimApproval,
+  ClaimStatus,
+  ClaimsQuery,
+  InvoiceLink,
   MarketplaceAdapter,
+  MarketplaceClaim,
   MarketplaceOrder,
+  OrderStatusUpdate,
   MarketplaceProduct,
   MarketplaceQuestion,
   OrdersQuery,
@@ -47,6 +53,14 @@ const SKU_BATCH = 1000;
 /** Product Q&A runs on the SOAP ProductService (ürün soru-cevap servisi). */
 export const N11_SOAP_URL = `${N11_BASE_URL}ws/`;
 const PRODUCT_SERVICE = "productService/";
+/** Fatura linki gönderme: SellerInvoiceService (WSDL ws/SellerInvoiceService.wsdl). */
+const SELLER_INVOICE_SERVICE = "sellerInvoiceService/";
+/** İade talepleri: ReturnService (WSDL ws/ReturnService.wsdl), 20 claims per page. */
+const RETURN_SERVICE = "returnService/";
+const CLAIM_WINDOW_DAYS = 30;
+/** SaveLinkSellerInvoice: https, ending in pdf, png or jpeg, at most 2048 characters. */
+export const N11_INVOICE_URL = /^https:\/\/\S+\.(pdf|png|jpeg)$/i;
+export const N11_INVOICE_URL_MAX = 2048;
 /** "Ürün soruları dakikada 1 kez listelenebilmektedir": one page per call, callers keep a minute apart. */
 export const N11_QUESTION_LIST_INTERVAL_MS = 60_000;
 const QUESTION_PAGE_SIZE = 100;
@@ -60,7 +74,23 @@ const CAPABILITIES: AdapterMethod[] = [
   "updateStockPrice",
   "fetchQuestions",
   "answerQuestion",
+  "updateOrderStatus",
+  "sendInvoiceLink",
+  "fetchClaims",
+  "approveClaim",
 ];
+
+// ClaimReturnList statuses. PENDING/PENDED: the seller deferred it and can still decide.
+const CLAIM_STATUS: Record<string, ClaimStatus> = {
+  REQUESTED: "WAITING",
+  PENDING: "WAITING",
+  PENDED: "WAITING",
+  APPROVAL_WAITING: "WAITING",
+  APPROVED: "ACCEPTED",
+  MANUAL_REFUND: "ACCEPTED",
+  DENIED: "REJECTED",
+  CANCELLED: "CANCELLED",
+};
 
 const FROM_N11: Record<string, PackageStatus> = {
   Created: "Created",
@@ -117,8 +147,12 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
   const now = deps.now ?? Date.now;
   const auth = { appKey, appSecret };
 
-  async function call(operation: string, body: Record<string, Parameters<typeof soapEnvelope>[1][string]>) {
-    const text = await soap.post<unknown>(PRODUCT_SERVICE, {
+  async function call(
+    operation: string,
+    body: Record<string, Parameters<typeof soapEnvelope>[1][string]>,
+    service = PRODUCT_SERVICE,
+  ) {
+    const text = await soap.post<unknown>(service, {
       rawBody: soapEnvelope(operation, { auth, ...body }),
       headers: { "Content-Type": "text/xml; charset=utf-8", Accept: "text/xml", SOAPAction: '""' },
     });
@@ -230,6 +264,93 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
     return { dryRun: false, applied: true, references: [answer.externalId] };
   }
 
+  // Sipariş Kalemlerini Güncelleme: only "Picking" (approval) is supported, for Created lines.
+  async function updateOrderStatus(update: OrderStatusUpdate, options: WriteOptions = {}): Promise<WriteResult> {
+    if (options.dryRun === true) return { dryRun: true, applied: false };
+    if (update.status !== "Picking") {
+      throw new Error("n11 yalnızca Hazırlanıyor (Picking) bildirimi kabul ediyor.");
+    }
+    if (!update.lines?.length) throw new Error("n11 güncellemesi için sipariş satırları zorunlu.");
+    const res = asRecord(
+      await http.put("rest/order/v1/update", {
+        body: { lines: update.lines.map((l) => ({ lineId: Number(l.lineId) })), status: "Picking" },
+      }),
+    );
+    const failed = asArray(res.content)
+      .map(asRecord)
+      .filter((r) => str(r.status) !== "SUCCESS");
+    if (failed.length > 0) {
+      throw new Error(`n11 satır güncellemesi reddedildi: ${failed.map((r) => str(r.reasons)).join("; ")}`);
+    }
+    return { dryRun: false, applied: true, references: update.lines.map((l) => l.lineId) };
+  }
+
+  // Only one active link per order; sending again replaces the previous one.
+  async function sendInvoiceLink(invoice: InvoiceLink, options: WriteOptions = {}): Promise<WriteResult> {
+    if (options.dryRun === true) return { dryRun: true, applied: false };
+    if (!N11_INVOICE_URL.test(invoice.url) || invoice.url.length > N11_INVOICE_URL_MAX) {
+      throw new Error("n11 fatura linki https olmalı ve .pdf, .png ya da .jpeg ile bitmeli (en fazla 2048 karakter).");
+    }
+    await call(
+      "SaveLinkSellerInvoiceRequest",
+      {
+        url: invoice.url,
+        orderNumber: invoice.orderNumber,
+        // "Timestamp (milliseconds) ve GMT +3"
+        invoiceDateTime: invoice.invoiceDate === undefined ? undefined : invoice.invoiceDate,
+        invoiceNumber: invoice.invoiceNumber || undefined,
+      },
+      SELLER_INVOICE_SERVICE,
+    );
+    return { dryRun: false, applied: true, references: [invoice.orderNumber] };
+  }
+
+  async function fetchClaims(query: ClaimsQuery = {}): Promise<Page<MarketplaceClaim>> {
+    const page = pageOf(query.cursor);
+    const end = query.to ?? now();
+    const start = query.from ?? end - CLAIM_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+    const xml = await call(
+      "ClaimReturnListRequest",
+      {
+        searchData: { status: "ALL", period: { startDate: n11Date(start), endDate: n11Date(end) } },
+        pagingData: { currentPage: page },
+      },
+      RETURN_SERVICE,
+    );
+    const items = xmlBlocks(xml, "claimReturn").map((c): MarketplaceClaim => {
+      const rawStatus = xmlText(c, "status");
+      const reason = xmlText(c, "returnReasonDescription") || xmlText(c, "returnReasonType");
+      const id = xmlText(c, "claimReturnId");
+      return {
+        externalId: id,
+        orderNumber: xmlText(c, "orderNumber"),
+        status: CLAIM_STATUS[rawStatus] ?? "OTHER",
+        rawStatus,
+        reason,
+        createdAt: parseN11Date(xmlText(c, "requestDate")),
+        lines: [
+          {
+            // One claim is one product; approving takes the claim id.
+            lineId: id,
+            productExternalId: xmlText(c, "productId") || undefined,
+            productName: xmlText(c, "productName"),
+            quantity: Math.max(1, Number(xmlText(c, "quantity")) || 1),
+            reason,
+          },
+        ],
+      };
+    });
+    const paging = xmlBlocks(xml, "pagingData").at(-1) ?? "";
+    const pageCount = num(Number(xmlText(paging, "pageCount")));
+    return { items, nextCursor: page + 1 < pageCount ? String(page + 1) : undefined };
+  }
+
+  async function approveClaim(approval: ClaimApproval, options: WriteOptions = {}): Promise<WriteResult> {
+    if (options.dryRun === true) return { dryRun: true, applied: false };
+    await call("ClaimReturnApproveRequest", { claimReturnId: approval.externalId }, RETURN_SERVICE);
+    return { dryRun: false, applied: true, references: [approval.externalId] };
+  }
+
   return {
     code: "n11",
     capabilities: new Set(CAPABILITIES),
@@ -238,8 +359,20 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
     updateStockPrice,
     fetchQuestions,
     answerQuestion,
-    ...unsupported("n11", ["updateOrderStatus", "fetchClaims", "fetchSettlements"]),
+    updateOrderStatus,
+    sendInvoiceLink,
+    fetchClaims,
+    approveClaim,
+    ...unsupported("n11", ["fetchSettlements", "changeCargoProvider", "cancelOrderLines"]),
   } as MarketplaceAdapter;
+}
+
+/** n11 SOAP dates come as DD/MM/YYYY or ISO (xs:date); 0 when unreadable. */
+export function parseN11Date(v: string): number {
+  const dmy = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(v);
+  if (dmy) return Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1])) - 3 * 60 * 60 * 1000;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? 0 : t;
 }
 
 function toOrder(p: Record<string, unknown>): MarketplaceOrder {
@@ -263,13 +396,21 @@ function toOrder(p: Record<string, unknown>): MarketplaceOrder {
     lines: asArray(p.lines)
       .map(asRecord)
       .map((l) => ({
+        lineId: str(l.orderLineId) || undefined,
         barcode: str(l.barcode),
         merchantSku: str(l.stockCode),
         productName: str(l.productName),
         quantity: num(l.quantity, 1),
         price: num(l.price),
+        commissionRate: effectiveCommission(l),
       })),
   };
+}
+
+// "Effective commission rate: commissionRate minus sellerCampaignCommissionRate" (order listing docs).
+function effectiveCommission(l: Record<string, unknown>): number | undefined {
+  if (l.commissionRate === undefined || l.commissionRate === null) return undefined;
+  return num(l.commissionRate) - num(l.sellerCampaignCommissionRate);
 }
 
 function toSku(u: StockPriceUpdate) {

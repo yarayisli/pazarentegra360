@@ -284,7 +284,7 @@ describe("catalog sync over the API", () => {
     expect((await other.post("/api/sync").send({})).body.summaries).toEqual([]);
   });
 
-  it("refuses to sync an account that is not connected or has no adapter", async () => {
+  it("refuses to sync an account whose connection is not tested or failed", async () => {
     const agent = await t.signUp();
     const created = await agent
       .post("/api/marketplace-accounts")
@@ -293,13 +293,15 @@ describe("catalog sync over the API", () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("NOT_CONNECTED");
 
+    // Every platform has an adapter since ADR 0022: an ikas store the test cannot reach stays unsynced.
     const ikas = await agent.post("/api/marketplace-accounts").send({
       marketplace: "ikas",
       config: { storeDomain: "magaza", apiClientId: "id", apiClientSecret: "s" },
     });
-    await agent.post(`/api/marketplace-accounts/${ikas.body.account.id}/test`);
+    const tested = await agent.post(`/api/marketplace-accounts/${ikas.body.account.id}/test`);
+    expect(tested.status).toBe(502);
     const ikasSync = await agent.post(`/api/marketplace-accounts/${ikas.body.account.id}/sync`).send({});
-    expect(ikasSync.body.error.code).toBe("NOT_SUPPORTED");
+    expect(ikasSync.body.error.code).toBe("NOT_CONNECTED");
     expect((await agent.post("/api/sync").send({})).body.summaries).toEqual([]);
   });
 

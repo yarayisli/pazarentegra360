@@ -118,12 +118,14 @@ export function toProductItem(p: ApiProduct): ProductItem {
       trendyol: toChannel(p.channels.trendyol),
       hepsiburada: toChannel(p.channels.hepsiburada),
       n11: toChannel(p.channels.n11),
+      ...(p.channels.ikas ? { ikas: toChannel(p.channels.ikas) } : {}),
+      ...(p.channels.amazon ? { amazon: toChannel(p.channels.amazon) } : {}),
+      ...(p.channels.idefix ? { idefix: toChannel(p.channels.idefix) } : {}),
     },
   };
 }
 
 const EMPTY_ADDRESS = { fullName: "", address1: "", city: "", district: "", postalCode: "", phone: "" };
-const MARKETPLACES: MarketplaceType[] = ["trendyol", "hepsiburada", "n11", "amazon_tr", "ikas"];
 
 export function toShipmentPackage(o: ApiOrder): ShipmentPackage {
   const fullName = [o.customerFirstName, o.customerLastName].filter(Boolean).join(" ");
@@ -134,9 +136,8 @@ export function toShipmentPackage(o: ApiOrder): ShipmentPackage {
     invoiceNumber: o.invoiceNumber ?? undefined,
     invoiceLink: o.invoiceLink ?? undefined,
     orderNumber: o.orderNumber,
-    marketplace: MARKETPLACES.includes(o.marketplace as MarketplaceType)
-      ? (o.marketplace as MarketplaceType)
-      : "trendyol",
+    // A platform the screens have no badge for still shows its own code, never another platform's.
+    marketplace: o.marketplace as MarketplaceType,
     packageStatus: o.packageStatus as PackageStatus,
     customerFirstName: o.customerFirstName ?? "",
     customerLastName: o.customerLastName ?? "",

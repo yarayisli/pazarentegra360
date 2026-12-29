@@ -1,7 +1,10 @@
-import type { MarketplaceType, PackageStatus } from "../../src/types";
+import type { PackageStatus } from "../../src/types";
 
-export type MarketplaceCode = Extract<MarketplaceType, "trendyol" | "hepsiburada" | "n11" | "ikas">;
-export const MARKETPLACE_CODES: readonly MarketplaceCode[] = ["trendyol", "hepsiburada", "n11", "ikas"];
+/** Platform code (`trendyol`, `idefix`, ...). The list of platforms lives in `platforms.ts` (ADR 0022). */
+export type MarketplaceCode = string;
+
+/** Order operations a seller can run from the panel (ADR 0021). */
+export type OrderOperation = "PICKING" | "INVOICED" | "CARGO_PROVIDER" | "INVOICE_LINK" | "CANCEL_LINES";
 
 export type AdapterMethod =
   | "fetchOrders"

@@ -68,7 +68,7 @@ const QUESTION_WINDOW_DAYS = 14;
 /** SaveProductAnswer: 1–2048 characters, and a question can be answered only once. */
 export const N11_ANSWER_MAX = 2048;
 
-const CAPABILITIES: AdapterMethod[] = [
+export const N11_CAPABILITIES: readonly AdapterMethod[] = [
   "fetchProducts",
   "fetchOrders",
   "updateStockPrice",
@@ -353,7 +353,7 @@ export function createN11Adapter(config: AdapterConfig, deps: AdapterDeps = {}):
 
   return {
     code: "n11",
-    capabilities: new Set(CAPABILITIES),
+    capabilities: new Set(N11_CAPABILITIES),
     fetchProducts,
     fetchOrders,
     updateStockPrice,

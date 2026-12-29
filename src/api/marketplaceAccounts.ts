@@ -1,7 +1,8 @@
 import type { MarketplaceCredentials } from "../types";
 import { apiFetch } from "./client";
 
-export type MarketplaceKey = "trendyol" | "hepsiburada" | "n11" | "ikas";
+// Any platform code the server lists (GET /api/platforms, ADR 0022).
+export type MarketplaceKey = string;
 
 export interface AccountView {
   id: string;

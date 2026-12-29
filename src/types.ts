@@ -1,4 +1,5 @@
-export type MarketplaceType = "trendyol" | "hepsiburada" | "n11" | "amazon_tr" | "ikas";
+// "amazon_tr" is the demo data's name; live orders use the server's platform codes (ADR 0022).
+export type MarketplaceType = "trendyol" | "hepsiburada" | "n11" | "amazon_tr" | "ikas" | "amazon" | "idefix";
 
 export type PackageStatus =
   | "Created" // Yeni Sipariş
@@ -142,6 +143,8 @@ export interface ProductItem {
     hepsiburada: ChannelStockInfo;
     n11: ChannelStockInfo;
     ikas?: ChannelStockInfo;
+    amazon?: ChannelStockInfo;
+    idefix?: ChannelStockInfo;
   };
 }
 

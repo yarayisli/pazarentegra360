@@ -48,10 +48,10 @@ describe("ApiSettingsAndSaasView", () => {
     fireEvent.click(screen.getByText("Tüm Bağlantıları Kaydet"));
     await screen.findByText(/şifreli olarak kaydedildi/);
 
-    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      "GET /api/marketplace-accounts",
-      "POST /api/marketplace-accounts",
-    ]);
+    // The platform list (ADR 0022) reads the platforms and accounts on mount; saving adds exactly these.
+    const all = calls.map((c) => `${c.method} ${c.url}`);
+    expect(all.slice(0, 2).sort()).toEqual(["GET /api/marketplace-accounts", "GET /api/platforms"]);
+    expect(all.slice(2)).toEqual(["GET /api/marketplace-accounts", "POST /api/marketplace-accounts"]);
     expect(onUpdate.mock.calls[0][0].trendyol.apiSecret).toBe("••••9876");
     expect(localStorage.length).toBe(0);
   });

@@ -96,7 +96,8 @@ describe("adapter registry", () => {
 
   it("rejects unknown marketplace codes explicitly", () => {
     const registry = createAdapterRegistry();
-    expect(() => registry.create("amazon", undefined)).toThrow(UnknownMarketplaceError);
+    // Amazon is a platform since ADR 0022; "ebay" is not.
+    expect(() => registry.create("ebay", undefined)).toThrow(UnknownMarketplaceError);
   });
 
   it("rejects known codes without a registered adapter", () => {

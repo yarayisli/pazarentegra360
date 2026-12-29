@@ -195,6 +195,19 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             N11
           </span>
         );
+      case "idefix":
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+            idefix
+          </span>
+        );
+      case "amazon":
+      case "amazon_tr":
+        return (
+          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-900 text-amber-300 border border-slate-700">
+            Amazon
+          </span>
+        );
       case "ikas":
         return (
           <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-300">

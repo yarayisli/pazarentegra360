@@ -2,6 +2,7 @@ import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { deductionExpectations, orderLines, orders, settlementEntries } from "../db/schema";
 import { isTrendyolCargoInvoice, TRENDYOL_SETTLEMENT_WINDOW_MS } from "../integrations/trendyol/adapter";
+import { PLATFORMS, type PlatformDefinition } from "../integrations/platforms";
 import type { MarketplaceAdapter, MarketplaceSettlement } from "../integrations/types";
 import type { SyncAccount } from "./catalogSync";
 
@@ -130,17 +131,9 @@ export interface DeductionFlag {
 }
 
 /** What each marketplace's API lets us check (docs/pazaryerleri/*.md). */
-export const DEDUCTION_COVERAGE: Record<string, { level: "FULL" | "RATES_ONLY" | "NONE"; note: string }> = {
-  trendyol: {
-    level: "FULL",
-    note: "Komisyon ve kargo kesintileri Trendyol cari hesap ekstresinden sipariş bazında okunuyor.",
-  },
-  n11: {
-    level: "RATES_ONLY",
-    note: "n11 API'si kesinti tutarı vermiyor; yalnızca sipariş satırındaki komisyon oranı karşılaştırılıyor.",
-  },
-  hepsiburada: { level: "NONE", note: "Hepsiburada'nın hakediş servisi doğrulanamadı; kesinti verisi okunmuyor." },
-};
+export const DEDUCTION_COVERAGE: Readonly<Record<string, PlatformDefinition["deductions"]>> = Object.fromEntries(
+  PLATFORMS.map((p) => [p.code, p.deductions]),
+);
 
 export interface OrderDeductionAudit {
   orderNumber: string;
@@ -283,9 +276,11 @@ export async function auditDeductions(db: AnyDb, tenantId: string, now = new Dat
     }
   }
 
-  // n11: commission rates from the order lines; amounts are estimates.
-  const n11Orders = recentOrders.filter((o) => o.marketplace === "n11" && o.packageStatus !== "Cancelled");
-  if (n11Orders.length > 0) {
+  // Platforms with rates only (n11, idefix): commission rates from the order lines; amounts are estimates.
+  const rateOrders = recentOrders.filter(
+    (o) => DEDUCTION_COVERAGE[o.marketplace]?.level === "RATES_ONLY" && o.packageStatus !== "Cancelled",
+  );
+  if (rateOrders.length > 0) {
     const lines = await db
       .select({
         orderId: orderLines.orderId,
@@ -299,14 +294,14 @@ export async function auditDeductions(db: AnyDb, tenantId: string, now = new Dat
           eq(orderLines.tenantId, tenantId),
           inArray(
             orderLines.orderId,
-            n11Orders.map((o) => o.id),
+            rateOrders.map((o) => o.id),
           ),
         ),
       );
-    for (const o of n11Orders) {
+    for (const o of rateOrders) {
       const own = lines.filter((l) => l.orderId === o.id && l.rate !== null);
       if (own.length === 0) continue;
-      const a = audit("n11", o.orderNumber, true);
+      const a = audit(o.marketplace, o.orderNumber, true);
       for (const l of own) {
         const sale = Number(l.price) * l.quantity;
         a.sale += sale;

@@ -4,7 +4,7 @@ Bu dosya, bu depoda çalışan her ajanın (ve insanın) uyması gereken tek kur
 
 ## Proje
 
-Trendyol, Hepsiburada, N11 ve ikas satıcıları için e-ticaret işletim sistemi: sipariş, katalog, stok/fiyat, iade, hakediş, müşteri soruları ve AI asistanı.
+Trendyol, Hepsiburada, N11, Amazon, idefix ve ikas satıcıları için (platform listesi açık, ADR 0022) e-ticaret işletim sistemi: sipariş, katalog, stok/fiyat, iade, hakediş, müşteri soruları ve AI asistanı.
 
 **Mevcut durum:** Arayüz (17 ekran) hazır ama çoğu `src/data/mockData.ts`'teki sahte veriyle çalışıyor. Backend yeni kuruluyor. Yol haritası GitHub milestone'larında:
 
@@ -31,7 +31,7 @@ server/logger.ts       # pino logger (testte sessiz); istekte req.log kullan, co
 server/routes/         # HTTP rotaları (her dosya bir createXRouter)
 server/middleware/     # requireAuth (oturum → req.auth.tenantId), requestContext, validate (zod), errorHandler
 server/services/       # iş mantığı (catalogSync.ts: ürün/sipariş senkronu ve kanallar arası stok, ADR 0019; questions.ts: müşteri soruları, AI/kural taslağı, yanıtı onay kuyruğuna koyma; suggestions.ts: kural tabanlı günlük öneriler, ADR 0020; orderOperations.ts, claims.ts, settlements.ts: sipariş işlemleri, iadeler ve kesinti denetimi, ADR 0021; accountAdapters.ts: kayıtlı hesaptan adaptör; crypto.ts: AES-256-GCM, CREDENTIALS_ENCRYPTION_KEY; safetyGuard.ts + pendingActions.ts: güvenlik freni/onay kuyruğu, ADR 0015 — pazaryerine yazan her yeni işlem submitAction'dan geçer; audit.ts: recordAudit ile denetim kaydı, ADR 0016 — hassas yeni rotalar buraya yazar)
-server/integrations/   # <pazaryeri>/ altında adaptörler; types.ts (MarketplaceAdapter), registry.ts, adapters.ts (gerçek adaptör kayıt defteri), mock/, contract.ts (ADR 0013), http.ts (ortak HTTP istemcisi, ADR 0014), testing/fakeMarketplaces.ts (testler için bellek içi Trendyol/n11/Hepsiburada API'leri, ADR 0019)
+server/integrations/   # <platform>/ altında adapter.ts + platform.ts (PlatformDefinition: alanlar, yetenekler, sipariş işlemleri, kesinti kapsamı); platforms.ts tek platform listesi (ADR 0022 — yeni platform = adaptör + platform.ts + sahte API, çekirdek değişmez); types.ts (MarketplaceAdapter), registry.ts, adapters.ts (listeden kayıt defteri), mock/, contract.ts (ADR 0013), http.ts (ortak HTTP istemcisi, ADR 0014), testing/fakeMarketplaces.ts + fakePlatforms.ts (testler için bellek içi platform API'leri)
 server/db/             # Drizzle şeması (schema.ts), migrations/, seed.ts, cli.ts (#7)
 server/jobs/           # pg-boss iş kuyruğu: definitions.ts, registry.ts, queue.ts, worker.ts (#11); syncMarketplaces.ts her 15 dk bağlı hesapları senkronlar
 server/*.test.ts       # backend testleri
@@ -122,7 +122,7 @@ Merge yalnızca inceleyici ajan tarafından ve yalnızca CI yeşilken yapılır.
 - API yanıt biçimi: `{ success: true, ... }` / `{ success: false, error: { code, message } }` (#6 ile standartlaşacak).
 - Kullanıcıya görünen metinler Türkçe; kod, değişken adları ve commit mesajları İngilizce.
 - Commit mesajı: Conventional Commits (`feat:`, `fix:`, `test:`, `ci:`, `docs:`, `refactor:`, `chore:`).
-- Pazaryeri entegrasyonları `server/integrations/<pazaryeri>/` altında, ortak adaptör arayüzünü uygular: `fetchOrders`, `fetchProducts`, `updateStockPrice`, `updateOrderStatus`, `fetchQuestions`, `answerQuestion`, `fetchClaims`, `fetchSettlements`.
+- Pazaryeri entegrasyonları `server/integrations/<pazaryeri>/` altında, ortak adaptör arayüzünü uygular: `fetchOrders`, `fetchProducts`, `updateStockPrice`, `updateOrderStatus`, `fetchQuestions`, `answerQuestion`, `fetchClaims`, `fetchSettlements` (ve ADR 0021'deki sipariş işlemleri). Platforma özel bilgi (alanlar, desteklenen işlemler, sınırlar) yalnızca o klasörün `platform.ts` dosyasında durur; servislere platform kodu sabit listesi yazma.
 - Pazaryeri API'lerinin uç noktalarını hafızadan yazma; resmi dokümandan doğrula ve kaynağı PR'da belirt.
 
 ## Bilinen eksikler

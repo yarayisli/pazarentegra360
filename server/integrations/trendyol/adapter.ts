@@ -97,7 +97,7 @@ const CLAIM_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 /** Cargo invoice items: bound the pages read for one invoice. */
 const CARGO_ITEM_PAGES_MAX = 20;
 
-const CAPABILITIES: AdapterMethod[] = [
+export const TRENDYOL_CAPABILITIES: readonly AdapterMethod[] = [
   "fetchProducts",
   "fetchOrders",
   "updateStockPrice",
@@ -411,7 +411,7 @@ export function createTrendyolAdapter(config: AdapterConfig, deps: AdapterDeps =
 
   return {
     code: "trendyol",
-    capabilities: new Set(CAPABILITIES),
+    capabilities: new Set(TRENDYOL_CAPABILITIES),
     fetchProducts,
     fetchOrders,
     updateStockPrice,

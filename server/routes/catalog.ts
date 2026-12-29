@@ -17,7 +17,7 @@ import {
 } from "../services/catalogSync";
 import { getAccountWithConfig, listConnectedAccounts } from "../services/marketplaceAccounts";
 import type { AdapterResolver } from "../services/pendingActions";
-import { MARKETPLACE_CODES } from "../integrations/types";
+import { PLATFORMS } from "../integrations/platforms";
 
 const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ success: false, error: { code, message } });
@@ -27,7 +27,7 @@ const SCOPES: SyncScope[] = ["all", "products", "orders", "questions", "claims",
 
 const stockBody = z.object({ stock: z.number().int().min(0).max(1_000_000) });
 const priceBody = z.object({
-  marketplace: z.enum(MARKETPLACE_CODES as unknown as [string, ...string[]]),
+  marketplace: z.enum(PLATFORMS.map((p) => p.code) as [string, ...string[]]),
   price: z.number().positive().max(10_000_000),
 });
 

@@ -1,4 +1,4 @@
-// In-memory stand-ins for the Trendyol, n11 and Hepsiburada seller APIs, used only by tests.
+// In-memory stand-ins for the Trendyol, n11 and Hepsiburada seller APIs (idefix, Amazon, ikas in fakePlatforms.ts), used only by tests.
 // They answer the request shapes documented in docs/pazaryerleri/*.md so adapters, the sync
 // service and routes can be exercised end to end without any network access (ADR 0014).
 
@@ -6,6 +6,21 @@ import { HB_LISTING_SIT_URL, HB_LISTING_URL, HB_OMS_SIT_URL, HB_OMS_URL } from "
 import { N11_BASE_URL } from "../n11/adapter";
 import { escapeXml, stripPrefixes, xmlText } from "../n11/soap";
 import { TRENDYOL_PROD_URL, TRENDYOL_STAGE_URL } from "../trendyol/adapter";
+import { AMAZON_EU_URL, AMAZON_LWA_URL } from "../amazon/adapter";
+import { IDEFIX_OMS_URL, IDEFIX_PIM_URL } from "../idefix/adapter";
+import { IKAS_GRAPHQL_URL } from "../ikas/adapter";
+import {
+  FAKE_PLATFORM_CREDENTIALS,
+  fakeLineId,
+  fakeAmazon,
+  fakeAmazonToken,
+  fakeIdefix,
+  fakeIkas,
+  fakeIkasToken,
+} from "./fakePlatforms";
+
+/** Every platform the fakes stand in for. */
+export type FakeHost = "trendyol" | "n11" | "hepsiburada" | "idefix" | "amazon" | "ikas";
 
 export interface FakeProduct {
   id: string;
@@ -28,8 +43,7 @@ export interface FakeOrderLine {
   campaignCommissionRate?: number;
 }
 
-/** Line id the fakes give the `index`th line of an order (Trendyol lineId, n11 orderLineId). */
-export const fakeLineId = (orderId: string, index: number) => Number(orderId) * 10 + index + 1;
+export { fakeLineId } from "./fakePlatforms";
 
 export interface FakeClaim {
   id: string;
@@ -118,6 +132,7 @@ export const FAKE_CREDENTIALS = {
   trendyol: { supplierId: "111111", apiKey: ["tk", "test"].join("-"), apiSecret: ["ts", "test"].join("-") },
   n11: { appKey: ["nk", "test"].join("-"), appSecret: ["ns", "test"].join("-") },
   hepsiburada: { merchantId: "hb-merchant-1", serviceKey: ["hk", "test"].join("-") },
+  ...FAKE_PLATFORM_CREDENTIALS,
 } as const;
 
 const basic = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
@@ -191,20 +206,21 @@ export interface FakeMarketplaces {
   trendyol: FakeStore;
   n11: FakeStore;
   hepsiburada: FakeStore;
+  idefix: FakeStore;
+  amazon: FakeStore;
+  ikas: FakeStore;
   requests: RecordedRequest[];
-  /** Force a host ("trendyol" | "n11" | "hepsiburada") to answer every request with this status. */
-  failures: Partial<Record<"trendyol" | "n11" | "hepsiburada", number>>;
+  /** Force a platform to answer every request with this status. */
+  failures: Partial<Record<FakeHost, number>>;
   /** When set, n11 price/stock tasks come back as REJECT with these reasons. */
   n11RejectReasons?: string[];
   /** When set, every n11 SOAP call answers status=failure with this message. */
   n11SoapFailure?: string;
   fetch: typeof fetch;
-  writes: (host: "trendyol" | "n11" | "hepsiburada") => RecordedRequest[];
+  writes: (host: FakeHost) => RecordedRequest[];
 }
 
-export function createFakeMarketplaces(
-  seed: Partial<Record<"trendyol" | "n11" | "hepsiburada", Partial<FakeStore>>> = {},
-): FakeMarketplaces {
+export function createFakeMarketplaces(seed: Partial<Record<FakeHost, Partial<FakeStore>>> = {}): FakeMarketplaces {
   const store = (s?: Partial<FakeStore>): FakeStore => ({
     products: (s?.products ?? []).map((p) => ({ ...p })),
     orders: (s?.orders ?? []).map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
@@ -221,6 +237,9 @@ export function createFakeMarketplaces(
     trendyol: store(seed.trendyol),
     n11: store(seed.n11),
     hepsiburada: store(seed.hepsiburada),
+    idefix: store(seed.idefix),
+    amazon: store(seed.amazon),
+    ikas: store(seed.ikas),
     requests: [],
     failures: {},
     fetch: async (input, init) => {
@@ -228,12 +247,26 @@ export function createFakeMarketplaces(
       const headers = { ...((init?.headers as Record<string, string> | undefined) ?? {}) };
       const method = init?.method ?? "GET";
       const raw = typeof init?.body === "string" ? init.body : undefined;
-      // SOAP envelopes stay strings; everything else the adapters send is JSON.
-      const body: unknown = raw === undefined ? undefined : raw.startsWith("<") ? raw : JSON.parse(raw);
+      // SOAP envelopes and token forms stay strings; everything else the adapters send is JSON.
+      const body: unknown =
+        raw === undefined ? undefined : raw.startsWith("<") || !/^[[{]/.test(raw) ? raw : JSON.parse(raw);
       fake.requests.push({ method, url, headers, body });
       if (marketplaceOf(url) === "trendyol") return trendyol(fake, url, method, headers, body);
       if (marketplaceOf(url) === "n11") return n11(fake, url, method, headers, body);
       if (marketplaceOf(url) === "hepsiburada") return hepsiburada(fake, url, method, headers, body);
+      const platform = marketplaceOf(url);
+      if (platform === "idefix" || platform === "amazon" || platform === "ikas") {
+        if (fake.failures[platform]) return json(fake.failures[platform]!, { message: "fail" });
+      }
+      if (platform === "idefix") return fakeIdefix(fake.idefix, url, method, headers, body);
+      if (url.host === new URL(AMAZON_LWA_URL).host && url.pathname === "/auth/o2/token" && method === "POST") {
+        return fakeAmazonToken(body);
+      }
+      if (platform === "amazon") return fakeAmazon(fake.amazon, url, method, headers, body);
+      if (url.host === IKAS_TOKEN_HOST && url.pathname === "/api/admin/oauth/token" && method === "POST") {
+        return fakeIkasToken(body);
+      }
+      if (platform === "ikas") return fakeIkas(fake.ikas, url, method, headers, body);
       throw new Error(`Unexpected host in test: ${url.host}`);
     },
     writes: (host) => fake.requests.filter((r) => isWrite(r) && marketplaceOf(r.url) === host),
@@ -243,13 +276,21 @@ export function createFakeMarketplaces(
 
 // n11's SOAP question list is a POST that only reads.
 const SOAP_READS = ["GetProductQuestionListRequest", "ClaimReturnListRequest"];
+const IKAS_TOKEN_HOST = `deneme.myikas.com`;
 function isWrite(r: RecordedRequest) {
   const body = r.body;
-  return r.method !== "GET" && !(typeof body === "string" && SOAP_READS.some((op) => body.includes(`${op}>`)));
+  if (r.method === "GET") return false;
+  if (typeof body === "string" && SOAP_READS.some((op) => body.includes(`${op}>`))) return false;
+  // Access-token requests and GraphQL queries (not mutations) only read.
+  if (r.url.pathname.endsWith("/oauth/token") || r.url.pathname === "/auth/o2/token") return false;
+  if (body && typeof body === "object" && typeof (body as { query?: unknown }).query === "string") {
+    return /^\s*mutation\b/.test((body as { query: string }).query);
+  }
+  return true;
 }
 
 /** Exact hosts the adapters call; matching by suffix would accept look-alike hosts. */
-const HOSTS: Record<string, "trendyol" | "n11" | "hepsiburada"> = {
+const HOSTS: Record<string, FakeHost> = {
   [new URL(TRENDYOL_PROD_URL).host]: "trendyol",
   [new URL(TRENDYOL_STAGE_URL).host]: "trendyol",
   [new URL(N11_BASE_URL).host]: "n11",
@@ -257,9 +298,15 @@ const HOSTS: Record<string, "trendyol" | "n11" | "hepsiburada"> = {
   [new URL(HB_LISTING_SIT_URL).host]: "hepsiburada",
   [new URL(HB_OMS_URL).host]: "hepsiburada",
   [new URL(HB_OMS_SIT_URL).host]: "hepsiburada",
+  [new URL(IDEFIX_PIM_URL).host]: "idefix",
+  [new URL(IDEFIX_OMS_URL).host]: "idefix",
+  [new URL(AMAZON_EU_URL).host]: "amazon",
+  [new URL(AMAZON_LWA_URL).host]: "amazon",
+  [new URL(IKAS_GRAPHQL_URL).host]: "ikas",
+  [IKAS_TOKEN_HOST]: "ikas",
 };
 
-function marketplaceOf(url: URL): "trendyol" | "n11" | "hepsiburada" | undefined {
+function marketplaceOf(url: URL): FakeHost | undefined {
   return Object.hasOwn(HOSTS, url.host) ? HOSTS[url.host] : undefined;
 }
 

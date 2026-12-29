@@ -38,3 +38,4 @@ Dosya adı: `NNNN-kisa-baslik.md` (sıradaki numara). Şablon:
 | [0019](0019-gercek-adaptorler-ve-katalog-senkronu.md)         | Gerçek adaptörler ve katalog senkronu                  |
 | [0020](0020-musteri-sorulari-ve-ai-onerileri.md)              | Müşteri soruları, yapay zeka yanıt taslağı ve öneriler |
 | [0021](0021-siparis-islemleri-iadeler-ve-kesinti-denetimi.md) | Sipariş işlemleri, iadeler ve kesinti denetimi         |
+| [0022](0022-acik-platform-listesi-amazon-ikas-idefix.md)      | Açık platform listesi; Amazon, ikas ve idefix          |

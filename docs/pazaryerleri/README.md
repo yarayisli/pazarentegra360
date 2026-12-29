@@ -1,6 +1,6 @@
 # Pazaryeri Bilgileri
 
-Her pazaryeri için bir dosya: `trendyol.md`, `hepsiburada.md`, `n11.md`, `ikas.md`. Entegrasyon görevi yapan geliştirici, resmi dokümandan doğruladığı bilgiyi buraya yazar.
+Her pazaryeri için bir dosya: `trendyol.md`, `hepsiburada.md`, `n11.md`, `ikas.md`, `idefix.md`, `amazon.md`. Entegrasyon görevi yapan geliştirici, resmi dokümandan doğruladığı bilgiyi buraya yazar.
 
 Her dosyada şu başlıklar bulunur:
 

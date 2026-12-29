@@ -12,7 +12,8 @@ import {
   tenants,
 } from "../db/schema";
 import type { MarketplaceAdapter } from "../integrations/types";
-import { AdapterNotRegisteredError, MARKETPLACE_CODES, type MarketplaceCode } from "../integrations/types";
+import { isPlatformCode } from "../integrations/platforms";
+import { AdapterNotRegisteredError, type MarketplaceCode } from "../integrations/types";
 import { externalIdToNumber } from "./externalIds";
 import { evaluateAction, type OutboundAction } from "./safetyGuard";
 
@@ -31,7 +32,7 @@ export const unavailableAdapterResolver: AdapterResolver = ({ marketplace }) => 
   throw new AdapterNotRegisteredError(marketplace);
 };
 
-export const isMarketplaceCode = (v: unknown): v is MarketplaceCode => MARKETPLACE_CODES.includes(v as MarketplaceCode);
+export const isMarketplaceCode = (v: unknown): v is MarketplaceCode => isPlatformCode(v);
 
 export type PendingActionRow = typeof pendingActions.$inferSelect;
 

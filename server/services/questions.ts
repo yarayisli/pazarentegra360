@@ -1,8 +1,8 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { marketplaceQuestions, pendingActions, productChannelListings, products } from "../db/schema";
-import { N11_ANSWER_MAX, N11_QUESTION_LIST_INTERVAL_MS } from "../integrations/n11/adapter";
-import { TRENDYOL_ANSWER_MAX, TRENDYOL_ANSWER_MIN } from "../integrations/trendyol/adapter";
+import { N11_QUESTION_LIST_INTERVAL_MS } from "../integrations/n11/adapter";
+import { PLATFORMS } from "../integrations/platforms";
 import type { MarketplaceAdapter, MarketplaceQuestion, QuestionsQuery } from "../integrations/types";
 import { generateText, type AiClient } from "./ai";
 import type { SyncAccount } from "./catalogSync";
@@ -14,11 +14,10 @@ import { isMarketplaceCode, submitAction, type AdapterResolver, type PendingActi
 export type QuestionStatus = MarketplaceQuestion["status"];
 export const QUESTION_STATUSES: readonly QuestionStatus[] = ["WAITING", "ANSWERED", "CLOSED"];
 
-/** Answer length each marketplace accepts (docs/pazaryerleri/*.md). */
-export const ANSWER_LIMITS: Record<string, { min: number; max: number }> = {
-  trendyol: { min: TRENDYOL_ANSWER_MIN, max: TRENDYOL_ANSWER_MAX },
-  n11: { min: 1, max: N11_ANSWER_MAX },
-};
+/** Answer length each platform accepts (docs/pazaryerleri/*.md, from the platform definitions). */
+export const ANSWER_LIMITS: Readonly<Record<string, { min: number; max: number }>> = Object.fromEntries(
+  PLATFORMS.flatMap((p) => (p.answerLimits ? [[p.code, p.answerLimits]] : [])),
+);
 
 const MAX_QUESTION_PAGES = 20;
 

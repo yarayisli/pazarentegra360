@@ -84,6 +84,8 @@ Müşteri soruları ve öneriler (ADR 0020): `GET /api/questions?status=WAITING`
 
 Sipariş işlemleri, iadeler ve kesinti denetimi (ADR 0021): `GET /api/order-operations` (pazaryeri başına desteklenen işlemler ve kargo kodları), `POST /api/orders/:id/operations` (`PICKING`, `INVOICED`, `CARGO_PROVIDER`, `INVOICE_LINK`, `CANCEL_LINES`; fatura linki ve iptal önce onay kuyruğuna düşer), `GET /api/claims`, `POST /api/claims/:id/approve` (`{ restock }`; her zaman onay ister), `GET /api/deductions/audit`, `GET`/`PUT /api/deductions/expectations`. Trendyol'da bütün işlemler, n11'de Hazırlanıyor bildirimi, fatura linki ve iade onayı var; Hepsiburada'da henüz hiçbiri yok. Kesinti denetimi salt okunurdur.
 
+Platformlar (ADR 0022): `GET /api/platforms` bağlanabilen her platformu, bağlantı alanlarını ve neyi desteklediğini verir; Ayarlar > Pazaryeri API Anahtarları ekranındaki "Bütün platformlar" bölümü bu listeden çizilir. Şu an Trendyol, Hepsiburada, n11, Amazon (SP-API, Türkiye), idefix ve ikas var. Yeni platform eklemek için `server/integrations/<platform>/` altına `adapter.ts` ve `platform.ts` yazıp `platforms.ts` listesine eklemek yeterli; ayrıntılar `docs/pazaryerleri/<platform>.md` dosyalarında.
+
 Mimari kararlar [`docs/adr/`](docs/adr/) altında, pazaryeri bilgileri [`docs/pazaryerleri/`](docs/pazaryerleri/) altındadır.
 
 Üretim dağıtımı (Dockerfile, API + worker + migration, env değişkenleri): [`docs/dağıtım.md`](docs/dağıtım.md).

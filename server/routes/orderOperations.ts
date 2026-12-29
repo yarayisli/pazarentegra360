@@ -1,3 +1,4 @@
+import { PLATFORMS } from "../integrations/platforms";
 import { Router, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -74,7 +75,7 @@ const CLAIM_ERRORS = {
 } as const;
 
 const expectationBody = z.object({
-  marketplace: z.enum(["trendyol", "n11", "hepsiburada"]),
+  marketplace: z.enum(PLATFORMS.filter((p) => p.kind === "marketplace").map((p) => p.code) as [string, ...string[]]),
   commissionRate: z.number().min(0).max(100).nullable(),
   cargoFee: z.number().min(0).max(100_000).nullable(),
   tolerance: z.number().min(0).max(10_000).default(1),

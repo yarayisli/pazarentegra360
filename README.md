@@ -28,7 +28,7 @@ Uygulama http://localhost:3000 adresinde açılır. API ve arayüz aynı porttan
    - **Hepsiburada:** Merchant ID ve servis anahtarı (satıcı paneli → Bilgilerim → Entegrasyon → Entegratör Bilgileri); varsa entegratör adı.
    - **n11:** App Key ve App Secret (n11 satıcı paneli, API hesabı).
 3. Üst bardaki senkron butonu (veya `POST /api/sync`) ürünleri ve son 7 günün siparişlerini çeker. İlk senkron stoğu değiştirmez; sonraki senkronlarda yeni siparişler ana stoğu düşürür ve stok bütün bağlı kanallara gönderilir. Worker çalışıyorsa bu işlem 15 dakikada bir kendiliğinden yapılır.
-4. Stoğu 0'a çekmek ve büyük fiyat düşüşleri **Onay Kuyruğu**'nda onay bekler (ADR 0015).
+4. Stoğu 0'a çekmek ve büyük fiyat düşüşleri **Onay Kuyruğu**'nda onay bekler (ADR 0015). Panelden stoğu 0'a çekme reddedilirse ana stok eski değerine döner ve diğer kanallardaki aynı bekleyen istekler kapanır.
 
 ### Ortam değişkenleri
 

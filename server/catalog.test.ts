@@ -194,6 +194,49 @@ describe("catalog sync over the API", () => {
     expect(fake.n11.products[0].stock).toBe(4);
   });
 
+  it("rejecting a zero-stock wait puts master stock back and closes the other channels' waits", async () => {
+    const agent = await t.signUp();
+    await connectAll(agent);
+    await agent.post("/api/sync").send({ scope: "products" });
+    const p1 = await productByBarcode(agent, product(1).barcode);
+    await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 6 });
+    expect(fake.trendyol.products[0].stock).toBe(6);
+
+    const zero = await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 0 });
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(0);
+    const tyWait = zero.body.results.find((r: { marketplace: string }) => r.marketplace === "trendyol").actionId;
+    const n11Wait = zero.body.results.find((r: { marketplace: string }) => r.marketplace === "n11").actionId;
+
+    const rejected = await agent.post(`/api/pending-actions/${tyWait}/reject`);
+    expect(rejected.status).toBe(200);
+    // A rejection undoes the edit: master stock is 6 again, like every channel.
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(6);
+    expect(fake.trendyol.products[0].stock).toBe(6);
+    expect(fake.n11.products[0].stock).toBe(6);
+    const n11 = (await agent.get("/api/pending-actions")).body.actions.find((a: { id: string }) => a.id === n11Wait);
+    expect(n11.status).toBe("EXPIRED");
+    expect((await agent.post(`/api/pending-actions/${n11Wait}/approve`)).status).toBe(409);
+
+    // The next sync has nothing to send.
+    const writesBefore = fake.requests.filter((r) => r.method !== "GET").length;
+    await agent.post("/api/sync").send({ scope: "orders" });
+    expect(fake.requests.filter((r) => r.method !== "GET").length).toBe(writesBefore);
+  });
+
+  it("a rejected zero-stock wait does not undo a newer stock edit", async () => {
+    const agent = await t.signUp();
+    await connectAll(agent);
+    await agent.post("/api/sync").send({ scope: "products" });
+    const p1 = await productByBarcode(agent, product(1).barcode);
+    await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 6 });
+    const zero = await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 0 });
+    const tyWait = zero.body.results.find((r: { marketplace: string }) => r.marketplace === "trendyol").actionId;
+    await agent.put(`/api/products/${p1.id}/stock`).send({ stock: 9 });
+    // The newer value already closed the wait, so it can no longer be rejected.
+    expect((await agent.post(`/api/pending-actions/${tyWait}/reject`)).status).toBe(409);
+    expect((await productByBarcode(agent, product(1).barcode)).totalStock).toBe(9);
+  });
+
   it("changes a channel price; a big drop waits for approval", async () => {
     const agent = await t.signUp();
     await connectAll(agent);

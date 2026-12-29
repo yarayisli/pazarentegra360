@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, lte } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import type { AnyDb } from "../db/seed";
 import { logger } from "../logger";
 import {
@@ -310,7 +310,57 @@ export async function rejectAction(
   const claimed = await claim(db, tenantId, id, "REJECTED", userId, now);
   if (!claimed.row) return { ok: false, reason: claimed.reason! };
   await recordOrderEvent(db, claimed.row, "REJECTED", userId);
+  try {
+    await restoreRejectedStock(db, claimed.row, now);
+  } catch (err) {
+    logger.error({ err, actionId: claimed.row.id }, "restoring stock after a rejection failed");
+  }
   return { ok: true, action: toView(claimed.row) };
+}
+
+export const REJECTED_STOCK_NOTE = "Stoğu 0'a çekme reddedildi; stok eski değerine döndü.";
+
+// Rejecting a panel edit that set stock to 0 undoes the edit: master stock goes back to its old
+// value (only if nothing changed it since), and the same edit's waits on other channels close.
+async function restoreRejectedStock(db: AnyDb, row: PendingActionRow, now: Date) {
+  const action = row.payload as OutboundAction;
+  if (action.type !== "UPDATE_STOCK_PRICE") return;
+  for (const { revert } of action.updates) {
+    if (!revert) continue;
+    const restored = await db
+      .update(products)
+      .set({ totalStock: revert.to, stockPushDue: true })
+      .where(
+        and(
+          eq(products.id, revert.productId),
+          eq(products.tenantId, row.tenantId),
+          eq(products.totalStock, revert.from),
+        ),
+      )
+      .returning({ id: products.id });
+    if (restored.length === 0) continue;
+    const siblings = await db
+      .select({ id: pendingActions.id, payload: pendingActions.payload })
+      .from(pendingActions)
+      .where(
+        and(
+          eq(pendingActions.tenantId, row.tenantId),
+          eq(pendingActions.status, "PENDING"),
+          eq(pendingActions.actionType, "UPDATE_STOCK_PRICE"),
+        ),
+      );
+    const ids = siblings
+      .filter((s) => {
+        const p = s.payload as OutboundAction;
+        return p.type === "UPDATE_STOCK_PRICE" && p.updates.some((u) => u.revert?.productId === revert.productId);
+      })
+      .map((s) => s.id);
+    if (ids.length === 0) continue;
+    await db
+      .update(pendingActions)
+      .set({ status: "EXPIRED", error: REJECTED_STOCK_NOTE, decidedAt: now })
+      .where(and(inArray(pendingActions.id, ids), eq(pendingActions.status, "PENDING")));
+  }
 }
 
 // Marks overdue PENDING rows EXPIRED; returns how many changed.

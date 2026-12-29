@@ -31,6 +31,8 @@ Adaptör sözleşmesi (ADR 0013), ortak HTTP istemcisi (ADR 0014) ve güvenlik f
 
 ## Sonuçlar
 
+- Panelden stoğu 0'a çekme isteği reddedilirse ana stok eski değerine döner (proje sahibinin kararı, 2026-12-29); aynı düzenlemenin diğer kanallardaki bekleyen istekleri kapanır. Siparişlerle 0'a düşen stok için geri alma yoktur, çünkü o ürünler satılmıştır.
+
 - Yeni bağımlılık yok.
 - Bilinen sınırlar: Trendyol'da 10.000'den fazla ürün için `nextPageToken` henüz kullanılmıyor; iptal/iade stoğu geri eklemiyor; sipariş durumu panelden pazaryerine gönderilmiyor; stok 0'a çekme onay beklerken kanal satmaya devam edebilir. Bunlar ayrı işler olarak takip edilmelidir.
 - Testler `server/integrations/testing/fakeMarketplaces.ts` içindeki bellek içi sahte API'leri kullanır; gerçek pazaryerine hiçbir test istek atmaz.

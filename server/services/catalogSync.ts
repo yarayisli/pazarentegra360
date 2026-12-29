@@ -356,6 +356,7 @@ export async function pushStock(
   ctx: { tenantId: string; userId: string | null },
   resolve: AdapterResolver,
   productIds?: string[],
+  opts: { revert?: NonNullable<StockPriceItem["revert"]> } = {},
 ): Promise<PushResult[]> {
   if (productIds?.length === 0) return [];
   const due = and(eq(products.tenantId, ctx.tenantId), eq(products.stockPushDue, true));
@@ -429,6 +430,7 @@ export async function pushStock(
       merchantSku: l.merchantSku ?? undefined,
       externalId: l.externalId ?? undefined,
       stock: l.desired,
+      ...(l.desired === 0 && opts.revert?.productId === l.productId ? { revert: opts.revert } : {}),
     });
 
     // A wait for a value that is no longer wanted would put back stale stock if approved.
@@ -493,13 +495,18 @@ export async function setMasterStock(
   stock: number,
   resolve: AdapterResolver,
 ): Promise<PushResult[] | null> {
+  const where = and(eq(products.id, productId), eq(products.tenantId, ctx.tenantId));
+  const [before] = await db.select({ totalStock: products.totalStock }).from(products).where(where);
+  if (!before) return null;
   const updated = await db
     .update(products)
     .set({ totalStock: stock, stockPushDue: true })
-    .where(and(eq(products.id, productId), eq(products.tenantId, ctx.tenantId)))
+    .where(where)
     .returning({ id: products.id });
   if (updated.length === 0) return null;
-  return pushStock(db, ctx, resolve, [productId]);
+  // A rejected wait for 0 undoes this edit (the seller's rule), so the wait remembers the old value.
+  const revert = before.totalStock !== stock ? { productId, from: stock, to: before.totalStock } : undefined;
+  return pushStock(db, ctx, resolve, [productId], { revert });
 }
 
 export type PriceResult =
